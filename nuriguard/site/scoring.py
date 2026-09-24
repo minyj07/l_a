@@ -207,7 +207,7 @@ class BrowserResolver:
 
     async def resolve_all(self, requests: dict[str, set[str]]) -> dict[tuple[str, str], Any]:
         """requests: {페이지 URL: {location, ...}} → {(url, location): 요소 식별자 또는 오류}"""
-        from .browser import BrowserSession, settle
+        from .browser import BrowserSession, expand_more, settle
 
         out: dict[tuple[str, str], Any] = {}
         session = BrowserSession(self.config)
@@ -222,8 +222,17 @@ class BrowserResolver:
                     for loc in locs:
                         out[(url, loc)] = f"페이지 열기 실패: {str(exc)[:80]}"
                     continue
-                for loc in locs:
-                    out[(url, loc)] = await self._resolve(page, loc)
+                res = {loc: await self._resolve(page, loc) for loc in locs}
+                # '더보기'로 불러오는 댓글 등: 처음 화면에 없으면 점검 때처럼 불러온 뒤 같은 상태에서 모두 다시 비교
+                if any(isinstance(v, str) and v.endswith("(0개)") for v in res.values()):
+                    try:
+                        info = await expand_more(page, self.config)
+                    except Exception:
+                        info = None
+                    if info and info.get("added"):
+                        res = {loc: await self._resolve(page, loc) for loc in locs}
+                for loc, v in res.items():
+                    out[(url, loc)] = v
         finally:
             await session.close()
         return out

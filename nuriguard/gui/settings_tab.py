@@ -40,6 +40,8 @@ FIELDS: list[tuple[str, list[tuple[str, str, str, dict[str, Any]]]]] = [
         ("audit.time_budget_sec", "전체 시간 예산(초, 평가 상한 1800)", "float", {"min": 30, "max": 86400}),
         ("audit.max_pages", "최대 방문 페이지 수", "int", {"min": 1, "max": 100000}),
         ("audit.scope", "탐색 범위", "choice", {"options": ["host", "domain", "prefix"]}),
+        ("audit.click_discovery", "스크립트 링크·AJAX 페이지 번호 눌러 보기", "bool", {}),
+        ("audit.expand_more", "'댓글 더보기'·'더보기' 눌러 불러온 내용도 분석", "bool", {}),
         ("audit.output_dir", "결과 파일 폴더 (비우면 실행 파일 폴더)", "dir", {}),
         ("audit.topic", "meta.topic 값", "str", {}),
         ("audit.visibility_hidden_as", "visibility:hidden 분류", "choice", {"options": ["TRANSPARENT", "OFFSCREEN", "BOTH"]}),

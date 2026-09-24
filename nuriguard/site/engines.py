@@ -112,6 +112,36 @@ class BrowserEngine:
                 if img["i"] in res:
                     img["sel"] = res[img["i"]]
 
+    async def expand(self, handle: Any, snap: PageSnapshot) -> PageSnapshot | None:
+        """'더보기'·'이전 댓글'로 같은 페이지에 덧붙는 댓글·목록을 불러와 메인 문서를 다시 추출.
+
+        돌려주는 스냅샷의 ``frames[0].new_elements`` 로 새로 생긴 요소만 골라 분석합니다
+        (이미 분석한 요소는 다시 기록하지 않음). 누를 버튼이 없으면 None.
+        """
+        from .browser import expand_more, extract_frames
+        from .urls import same_page
+
+        page = handle["page"]
+        info = await expand_more(page, self.config)
+        if not info:
+            return None
+        more = PageSnapshot(url=snap.url, requested_url=snap.requested_url, title=snap.title, status=snap.status,
+                            depth=snap.depth, referrer=snap.referrer, engine=snap.engine)
+        more.discovered = list(info.get("links") or [])
+        # 주소가 바뀐 경우(pushState 페이지 넘김)는 새 주소를 따로 방문해 분석
+        if not same_page(info.get("url") or snap.url, snap.url):
+            more.discovered.append(info["url"])
+        elif info.get("added", 0) > 0:
+            more.frames = await extract_frames(page, self.config, main_only=True, mark_new=True)
+        log.debug("더보기 %s: %s", snap.url, {k: v for k, v in info.items() if k != "links"})
+        return more
+
+    async def relocate(self, handle: Any, items: list[tuple[Any, int, str]]) -> dict[Any, str]:
+        """'더보기' 뒤 두 곳 이상을 가리키게 된 (메인 문서) 선택자를 다시 계산."""
+        from .browser import relocate_selectors
+
+        return await relocate_selectors(handle["page"], items)
+
     async def discover(self, handle: Any, snap: PageSnapshot) -> None:
         """분석이 끝난 뒤 스크립트 링크를 눌러 숨은 이동 주소를 찾음 (결과에 영향 없도록 마지막에 실행)."""
         from .browser import discover_js_links

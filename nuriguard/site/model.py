@@ -80,6 +80,8 @@ class FrameSnapshot:
     tags: list[str] = field(default_factory=list)      # 요소 인덱스 → 태그 이름
     truncated: bool = False
     extract_ms: int = 0
+    # '더보기'로 새로 불러온 요소 인덱스 (다시 추출한 스냅샷에서만 사용, None 이면 구분 없음)
+    new_elements: set[int] | None = None
     # 선택자가 없는 요소의 선택자를 계산하는 함수 (엔진이 설정)
     selector_resolver: Callable[[list[int]], dict[int, str]] | None = field(default=None, repr=False)
 

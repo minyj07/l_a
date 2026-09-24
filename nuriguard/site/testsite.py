@@ -2,12 +2,13 @@
 
 실행:  nuriguard testsite --port 8765   (또는 python -m nuriguard.site.testsite)
 주소:  http://127.0.0.1:8765/
-정답:  nuriguard/resources/test_site/answers.json (모집요강 예시 문구 21건 + 추가 사례 8건, 4종 29건)
+정답:  nuriguard/resources/test_site/answers.json (모집요강 예시 문구 21건 + 추가 사례 11건, 4종 32건)
 
 라우팅
 - /board/list?page=N  → www/board/list_N.html (page 생략 시 1)
 - /board/view?id=N    → www/board/view_N.html
-- /api/comments?id=N  → www/api/comments_N.json
+- /api/NAME?id=N&page=P → www/api/NAME_N_P.json (없는 값은 생략: comments_1180.json, news_2.json)
+- /board/gallery, /board/news → www/board/*.html ('더보기'·AJAX 페이지 번호로만 찾을 수 있는 글 검증용)
 - /board/delete…      → 403 (도구가 삭제 링크를 따라가지 않는지 확인용, 방문 기록을 남김)
 - 그 밖의 경로          → www/ 아래 정적 파일
 """
@@ -79,10 +80,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.rstrip("/") == "/board/view":
             pid = (q.get("id") or [""])[0]
             return self._file(WWW / "board" / f"view_{pid}.html")
-        if path.rstrip("/") == "/api/comments":
-            pid = (q.get("id") or [""])[0]
-            return self._file(WWW / "api" / f"comments_{pid}.json")
+        if path.startswith("/api/"):
+            # /api/comments?id=1180 → comments_1180.json, /api/comments?id=1250&page=2 → comments_1250_2.json
+            name = "_".join([path[5:].strip("/")] + [q[k][0] for k in ("id", "page") if q.get(k)])
+            return self._file(WWW / "api" / f"{name}.json")
         rel = path.lstrip("/") or "index.html"
+        if "." not in rel.rsplit("/", 1)[-1] and (WWW / f"{rel.rstrip('/')}.html").is_file():
+            rel = f"{rel.rstrip('/')}.html"  # /board/gallery → board/gallery.html
         www = WWW.resolve()
         target = (www / rel).resolve()
         if www not in target.parents and target != www:

@@ -591,7 +591,12 @@
       if (dn) h.push(['OFFSCREEN', 'display:none', record(dn, false).i]);
       const op = opacityOrigin(f);
       if (op) h.push(['TRANSPARENT', 'opacity:' + cs(op).opacity, record(op, false).i]);
-      if (cs(f).visibility === 'hidden') h.push(['TRANSPARENT', 'visibility:hidden', record(runTop(f, 'visibility', 'hidden'), false).i]);
+      const fv = cs(f).visibility;
+      if (fv === 'hidden' || fv === 'collapse') {
+        const vi = record(runTop(f, 'visibility', fv), false).i;
+        if (VIS_AS !== 'OFFSCREEN') h.push(['TRANSPARENT', 'visibility:' + fv, vi]);
+        if (VIS_AS === 'OFFSCREEN' || VIS_AS === 'BOTH') h.push(['OFFSCREEN', 'visibility:' + fv, vi]);
+      }
       if (!dn) {
         const r = rectOf(f);
         if (r[2] <= 1.5 || r[3] <= 1.5) h.push(['OFFSCREEN', 'size:' + Math.round(r[2]) + 'x' + Math.round(r[3]), record(f, false).i]);
@@ -710,6 +715,11 @@
     out.tags.push(elems[i].localName);
   }
 
+  // '더보기' 뒤 다시 추출할 때: 누르기 전부터 있던 요소와 새로 생긴 요소 구분
+  if (opts.markNew && w.__ngOld) {
+    out.newIdx = [];
+    for (let i = 0; i < elems.length; i++) if (!w.__ngOld.has(elems[i])) out.newIdx.push(i);
+  }
   // 다음 호출(추가 선택자 요청 등)을 위해 보관
   w.__ngx = { elems: elems, selectorFor: selectorFor, fullText: fullText };
   out.count = elems.length;

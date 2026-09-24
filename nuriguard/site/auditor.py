@@ -664,6 +664,7 @@ class _Crawl:
         snap = await eng.visit(handle, url, depth, referrer)
         report = PageReport(url=snap.url or url, title=snap.title, status=snap.status, depth=depth,
                             referrer=referrer, error=snap.error)
+        more_links: list[str] = []
         # 리다이렉트된 최종 주소도 방문 처리
         if snap.url:
             self.seen.add(compare_key(snap.url))
@@ -700,6 +701,8 @@ class _Crawl:
                                 pass
                     if self.keep_snapshots:
                         self.snapshots.append(_slim(snap))
+                    # '더보기'·'이전 댓글'로 같은 페이지에 덧붙는 댓글·목록: 새로 생긴 요소만 추가로 분석
+                    more_links = await self._expand(eng, handle, snap, report, found)
             report.frames = len(snap.frames)
             report.elements = sum(len(f.elements) for f in snap.frames)
             # 링크 수집 (스크립트 링크 클릭 탐색은 분석이 끝난 뒤 실행해 결과에 영향 없음)
@@ -708,7 +711,7 @@ class _Crawl:
                     await eng.discover(handle, snap)
                 except Exception:
                     log.debug("스크립트 링크 탐색 실패: %s", snap.url, exc_info=True)
-            for link in self._links(snap):
+            for link in self._links(snap) + more_links:
                 key = compare_key(link)
                 if key in self.seen:
                     continue
@@ -723,6 +726,51 @@ class _Crawl:
                 self.a.cb.on_page(report)
             except Exception:
                 pass
+
+    async def _expand(self, eng: Any, handle: Any, snap: PageSnapshot, report: PageReport,
+                      first: list[ElementFinding]) -> list[str]:
+        """'더보기'로 불러온 내용 분석 → 새로 생긴 링크 목록. (first: 이 페이지를 처음 분석한 결과)"""
+        expand = getattr(eng, "expand", None)
+        if expand is None or self.a.cancel_event.is_set() or self._time_up():
+            return []
+        try:
+            more = await expand(handle, snap)
+        except Exception:
+            log.debug("더보기 불러오기 실패: %s", snap.url, exc_info=True)
+            return []
+        if more is None:
+            return []
+        try:
+            if more.frames and more.frames[0].new_elements:
+                main = more.frames[0]
+                found = [f for f in self.a.analyze(more)
+                         if f.frame == main.index and f.element is not None and f.element in main.new_elements]
+                need = self.a.missing_selectors(more, found)
+                resolved = {fi: await eng.resolve(more, fi, sorted(set(ids))) for fi, ids in need.items()}
+                found = self.a.fill_locations(more, found, resolved)
+                # 새 요소가 덧붙어 처음 선택자가 두 곳 이상을 가리키게 된 경우 다시 계산
+                relocate = getattr(eng, "relocate", None)
+                items = [(n, f.element, f.location) for n, f in enumerate(first)
+                         if f.frame == main.index and f.element is not None and f.location and ">>>" not in f.location]
+                if relocate is not None and items:
+                    for n, sel in (await relocate(handle, items)).items():
+                        first[n].detail["location_before_more"] = first[n].location
+                        first[n].location = main.location_of(sel)
+                for f in found:
+                    f.detail["loaded_by_click"] = True
+                    f.reason = f"'더보기'로 불러온 내용 · {f.reason}" if f.reason else "'더보기'로 불러온 내용"
+                self.findings.extend(found)
+                report.findings += sum(1 for f in found if f.technique in CORE_TECHNIQUES and not f.detail.get("gray"))
+                report.extra_findings += sum(1 for f in found if f.technique not in CORE_TECHNIQUES and not f.detail.get("gray"))
+                for f in found:
+                    if not f.detail.get("gray") and self.a.cb.on_finding:
+                        try:
+                            self.a.cb.on_finding(_preview(f, snap.title))
+                        except Exception:
+                            pass
+            return self._links(more)
+        finally:
+            eng.detach(more)
 
     def _links(self, snap: PageSnapshot) -> list[str]:
         out: list[str] = []

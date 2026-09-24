@@ -323,7 +323,7 @@ class AuditTab(QWidget):
         b.clicked.connect(self._score_dialog)
         bottom.addWidget(b)
         b = QPushButton("테스트 사이트로 검증")
-        b.setToolTip("프로그램에 들어 있는 테스트 사이트(정답 29건)를 실행해 점검하고 바로 채점합니다.\n탐지기를 추가·수정한 뒤 성능을 확인할 때 사용하세요.")
+        b.setToolTip("프로그램에 들어 있는 테스트 사이트(정답 32건)를 실행해 점검하고 바로 채점합니다.\n탐지기를 추가·수정한 뒤 성능을 확인할 때 사용하세요.")
         b.clicked.connect(self._test_site)
         bottom.addWidget(b)
         root.addLayout(bottom)

@@ -167,9 +167,13 @@ audit:
   max_elements_per_frame: 8000
   # 같은 페이지를 목록 상태 쿼리(page=, searchWrd= 등)·index 파일만 다른 주소로 다시 열었고 내용도 같으면 처음 주소로만 기록
   dedupe_same_content: true
-  # javascript:fn_view('1024') 처럼 스크립트로만 이동하는 링크를 눌러 이동 주소를 찾음 (실제 이동·POST 요청은 차단)
+  # javascript:fn_view('1024') 처럼 스크립트로만 이동하는 링크, 주소 없이 AJAX 로 넘기는 페이지 번호를 눌러
+  # 이동 주소와 새로 생긴 링크를 찾음 (실제 이동·상태 변경 요청은 차단)
   click_discovery: true
   max_clicks_per_page: 30
+  # '더보기'·'이전 댓글' 버튼으로 같은 페이지에 덧붙는 댓글·목록을 불러와 새로 생긴 요소만 추가 분석
+  expand_more: true
+  max_more_clicks: 5
   # 판정 기준
   opacity_threshold: 0.1          # 이 값 미만 opacity → 투명 텍스트
   contrast_threshold: 1.15        # 글자색·배경색 명암 대비가 이 값 이하 → 투명 텍스트

@@ -308,6 +308,20 @@ class StaticAnalyzer:
             cur = par
         return None
 
+    def _visibility_hides(self, doc: _Doc, el: Any) -> list[tuple[str, str, Any]]:
+        """visibility:hidden 을 설정(audit.visibility_hidden_as)에 따라 TRANSPARENT / OFFSCREEN / 둘 다로 분류."""
+        vis = doc.computed(el)["visibility"]
+        if vis not in ("hidden", "collapse"):
+            return []
+        vo = self._run_top(doc, el, "visibility")
+        vis_as = str(self.config.get("audit.visibility_hidden_as", "TRANSPARENT") or "TRANSPARENT").upper()
+        out = []
+        if vis_as != "OFFSCREEN":
+            out.append(("TRANSPARENT", f"visibility:{vis}", vo))
+        if vis_as in ("OFFSCREEN", "BOTH"):
+            out.append(("OFFSCREEN", f"visibility:{vis}", vo))
+        return out
+
     def _run_top(self, doc: _Doc, el: Any, key: str) -> Any:
         val = doc.computed(el)[key]
         top = el
@@ -435,13 +449,7 @@ class StaticAnalyzer:
             op = self._opacity_origin(doc, el)
             if op is not None:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
-            if comp["visibility"] in ("hidden", "collapse"):
-                vo = self._run_top(doc, el, "visibility")
-                vis_as = str(self.config.get("audit.visibility_hidden_as", "TRANSPARENT") or "TRANSPARENT").upper()
-                if vis_as != "OFFSCREEN":
-                    hide.append(("TRANSPARENT", f"visibility:{comp['visibility']}", vo))
-                if vis_as in ("OFFSCREEN", "BOTH"):
-                    hide.append(("OFFSCREEN", f"visibility:{comp['visibility']}", vo))
+            hide.extend(self._visibility_hides(doc, el))
             fill = comp["fill"]
             # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색
             col = fill if fill is not None else comp["color"]
@@ -529,6 +537,8 @@ class StaticAnalyzer:
                 op = self._opacity_origin(doc, el)
                 if op is not None:
                     h.append(["TRANSPARENT", "opacity", doc.index[op]])
+                for t, r, o in self._visibility_hides(doc, el):
+                    h.append([t, r, doc.index[o]])
                 off = self._offscreen_origin(doc, el)
                 if off is not None:
                     h.append(["OFFSCREEN", off[1], doc.index[off[0]]])
@@ -677,6 +687,9 @@ class StaticEngine:
 
     async def discover(self, handle: Any, snap: PageSnapshot) -> None:
         return None
+
+    async def expand(self, handle: Any, snap: PageSnapshot) -> PageSnapshot | None:
+        return None  # 스크립트를 실행하지 않으므로 '더보기'를 누를 수 없음
 
     def detach(self, snap: PageSnapshot) -> None:
         self._docs.pop(id(snap), None)

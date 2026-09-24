@@ -68,36 +68,178 @@ _CLICK_BAD = (r"(삭제|탈퇴|로그아웃|log ?out|delete|remove|\bdel\(|추�
               r"download|다운로드|첨부|copy|복사|scrap|history\.(back|go)|window\.close|self\.close|확대|축소|zoom|login|로그인|"
               r"join|회원가입|agree|동의|reset|초기화|mailto|tel:)")
 
+# '더보기'·'이전 댓글' 처럼 같은 페이지에 내용을 더 불러오는 버튼 문구
+MORE_TEXT_RE = (r"(더\s*보기|더\s*불러오기|이전\s*댓글|지난\s*댓글|댓글\s*(보기|열기|펼치기|전체\s*보기|모두\s*보기)|"
+                r"답글\s*(\d+\s*개\s*)?(보기|열기)|\bmore\b)")
+# 주소 없이 스크립트로 넘기는 목록의 페이지 번호·다음/이전
+PAGE_TEXT_RE = (r"^(\d{1,4}|다음|이전|다음\s*페이지|이전\s*페이지|처음|맨\s*처음|마지막|맨\s*끝|"
+                r"next|prev|previous|first|last|[<>‹›«»]{1,2})$")
+
+_OPEN_PATCH_JS = r"""
+  if (!window.__ngOpenPatched) {
+    window.__ngOpened = [];
+    window.open = function (u) { try { window.__ngOpened.push(String(u || '')); } catch (e) {} return null; };
+    window.__ngOpenPatched = true;
+  }"""
+
 DISCOVER_JS = r"""(opts) => {
   const bad = new RegExp(opts.bad, 'i');
+  const more = new RegExp(opts.more, 'i');
+  const pageRe = new RegExp(opts.page, 'i');
   const skip = new Set(opts.skip || []);
+  const done = window.__ngMoreDone;
   const out = [];
   window.__ngClick = [];
+  const textOf = (el) => ((el.localName === 'input' ? el.value : el.textContent) || el.getAttribute('title') ||
+    el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const push = (el, key, text, kind) => {
+    skip.add(key);
+    window.__ngClick.push(el);
+    out.push({ k: window.__ngClick.length - 1, code: key.slice(0, 300), text: text, kind: kind });
+  };
+  // 1) onclick · javascript: 링크
   const cands = document.querySelectorAll('a[href^="javascript:" i], a[href="#"], a[href=""], a:not([href])[onclick], [onclick]');
   for (const el of cands) {
     if (out.length >= opts.max) break;
     const code = ((el.getAttribute('onclick') || '') + ' ' + (el.getAttribute('href') || '')).replace(/\s+/g, ' ').trim();
     if (!code || code === '#' || skip.has(code)) continue;
-    const text = (el.textContent || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const text = textOf(el);
     if (bad.test(text) || bad.test(code)) continue;
     if (!/[A-Za-z_$][\w$.]*\s*\(|location|href/.test(code)) continue;
-    skip.add(code);
-    window.__ngClick.push(el);
-    out.push({ k: window.__ngClick.length - 1, code: code.slice(0, 300), text: text });
+    push(el, code, text, 'code');
+  }
+  // 2) 주소·onclick 없이 스크립트(이벤트)로 동작하는 페이지 번호·다음·더보기 (AJAX 목록 넘김)
+  const here = location.pathname + location.search;
+  const ui = document.querySelectorAll('a[href^="#"], a[href=""], a:not([href]), button, [role="button"], input[type="button"], [data-page], [data-pageno], [data-page-no]');
+  for (const el of ui) {
+    if (out.length >= opts.max) break;
+    if (el.hasAttribute('onclick') || (done && done.has(el))) continue;
+    if (el.localName === 'button' && (el.type || '').toLowerCase() === 'submit' && el.form) continue;
+    const text = textOf(el);
+    if (!text || text.length > 30 || bad.test(text)) continue;
+    const paging = el.hasAttribute('data-page') || el.hasAttribute('data-pageno') || el.hasAttribute('data-page-no') ||
+      !!(el.closest && el.closest('[class*="pag" i], [id*="pag" i]'));
+    if (!(more.test(text) || (paging && pageRe.test(text)))) continue;
+    const key = 'ui:' + here + '|' + text + '|' + (el.getAttribute('data-page') || el.getAttribute('href') || '');
+    if (skip.has(key)) continue;
+    push(el, key, text, 'ui');
   }
   return out;
 }"""
 
 CLICK_JS = r"""(k) => {
   const el = (window.__ngClick || [])[k];
-  if (!el) return false;
-  if (!window.__ngOpenPatched) {
-    window.__ngOpened = [];
-    window.open = function (u) { try { window.__ngOpened.push(String(u || '')); } catch (e) {} return null; };
-    window.__ngOpenPatched = true;
-  }
+  if (!el) return false;""" + _OPEN_PATCH_JS + r"""
   try { el.click(); } catch (e) { return false; }
   return true;
+}"""
+
+# 클릭으로 새로 생긴 링크 모으기 (목록을 통째로 바꾸는 AJAX 페이지 넘김도 중간 결과를 모두 수집)
+HARVEST_START_JS = r"""() => {
+  window.__ngNewLinks = new Set();
+  window.__ngNewCodes = new Set();
+  const add = (n) => {
+    if (!n || n.nodeType !== 1) return;
+    const one = (e) => {
+      if (e.matches('a[href], area[href]')) { try { window.__ngNewLinks.add(e.href); } catch (x) {} }
+      for (const k of ['onclick', 'data-href', 'data-url', 'data-link']) { const v = e.getAttribute(k); if (v) window.__ngNewCodes.add(v.slice(0, 500)); }
+    };
+    one(n);
+    for (const e of n.querySelectorAll('a[href], area[href], [onclick], [data-href], [data-url], [data-link]')) one(e);
+  };
+  if (window.__ngObs) window.__ngObs.disconnect();
+  window.__ngObs = new MutationObserver((ms) => {
+    for (const m of ms) {
+      if (window.__ngNewLinks.size > 3000) return;
+      for (const n of m.addedNodes) add(n);
+      if (m.type === 'attributes') add(m.target);
+    }
+  });
+  window.__ngObs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'onclick'] });
+  return true;
+}"""
+
+HARVEST_END_JS = r"""() => {
+  if (window.__ngObs) { window.__ngObs.disconnect(); window.__ngObs = null; }
+  const links = Array.from(window.__ngNewLinks || []).slice(0, 3000);
+  const codes = Array.from(window.__ngNewCodes || []).slice(0, 1000);
+  window.__ngNewLinks = null; window.__ngNewCodes = null;
+  return { links: links, codes: codes, opened: window.__ngOpened || [], url: location.href };
+}"""
+
+# '더보기' 버튼 찾기 (처음 부를 때 지금 있는 요소를 모두 기억해 두고, 나중에 새로 생긴 요소만 분석)
+MORE_FIND_JS = r"""(opts) => {
+  const more = new RegExp(opts.more, 'i');
+  const bad = new RegExp(opts.bad, 'i');
+  if (!window.__ngOld) {
+    const all = document.getElementsByTagName('*');
+    window.__ngOld = new WeakSet(all);
+    window.__ngOldCount = all.length;
+    window.__ngPrev = window.__ngx || null;  // 처음 분석 때의 요소 목록 (선택자 재확인용)
+  }
+  window.__ngMoreDone = window.__ngMoreDone || new WeakSet();
+  window.__ngMore = [];
+  const out = [];
+  for (const el of document.querySelectorAll('button, [role="button"], a, input[type="button"], [onclick]')) {
+    if (window.__ngMoreDone.has(el) || el.disabled) continue;
+    if (el.localName === 'a') {
+      const raw = (el.getAttribute('href') || '').trim();
+      if (raw && !raw.startsWith('#') && !/^javascript:/i.test(raw)) continue;  // 주소가 있는 링크는 탐색에서 방문
+    }
+    if (el.localName === 'button' && (el.type || '').toLowerCase() === 'submit' && el.form) continue;
+    const text = ((el.localName === 'input' ? el.value : el.textContent) || el.getAttribute('title') ||
+      el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 30 || !more.test(text) || bad.test(text)) continue;
+    if (bad.test(el.getAttribute('onclick') || '')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const c = getComputedStyle(el);
+    if (c.visibility !== 'visible' || parseFloat(c.opacity) < 0.1 || c.pointerEvents === 'none') continue;
+    window.__ngMore.push(el);
+    out.push({ k: window.__ngMore.length - 1, text: text.slice(0, 40) });
+    if (out.length >= 10) break;
+  }
+  return out;
+}"""
+
+MORE_CLICK_JS = r"""(k) => {
+  const el = (window.__ngMore || [])[k];
+  if (!el || !el.isConnected) return false;
+  window.__ngMoreDone.add(el);
+  window.__ngMoreLast = el;""" + _OPEN_PATCH_JS + r"""
+  try { el.click(); } catch (e) { return false; }
+  return true;
+}"""
+
+# 내용이 더 붙은 버튼은 다시 누를 수 있게 (2쪽, 3쪽 … 계속 불러오기)
+MORE_AGAIN_JS = r"""() => { if (window.__ngMoreLast && window.__ngMoreDone) window.__ngMoreDone.delete(window.__ngMoreLast); return true; }"""
+
+# '더보기' 뒤 처음 분석한 요소의 선택자가 두 곳 이상을 가리키게 되면 지금 화면 기준으로 다시 계산.
+# 뒤에 덧붙은 경우라 요소 위치가 그대로이므로 새 선택자는 처음 화면에서도 같은 요소를 가리킴.
+# (앞쪽에 끼워 넣어 원래 선택자가 그 요소를 더는 가리키지 않으면 처음 화면 기준 선택자를 유지)
+RELOCATE_JS = r"""(items) => {
+  const prev = window.__ngPrev, cur = window.__ngx;
+  const out = {};
+  if (!prev || !cur) return out;
+  for (const it of items) {
+    const el = prev.elems[it[1]];
+    if (!el || !el.isConnected) continue;
+    let m;
+    try { m = document.querySelectorAll(it[2]); } catch (e) { continue; }
+    if (m.length === 1 && m[0] === el) continue;
+    if (!Array.prototype.includes.call(m, el)) continue;
+    const sel = cur.selectorFor(el);
+    try { const n = document.querySelectorAll(sel); if (n.length === 1 && n[0] === el) out[it[0]] = sel; } catch (e) { /* 무시 */ }
+  }
+  return out;
+}"""
+
+MORE_STATS_JS = r"""() => {
+  const all = document.getElementsByTagName('*');
+  const old = window.__ngOld;
+  let added = 0;
+  if (old) for (const e of all) if (!old.has(e)) added++;
+  return { added: added, removed: old ? Math.max(0, (window.__ngOldCount || 0) - (all.length - added)) : 0 };
 }"""
 
 BLOCKED_URL_PATTERNS = ["*.woff", "*.woff2", "*.ttf", "*.otf", "*.eot", "*.mp4", "*.webm", "*.mp3", "*.m4a",
@@ -427,7 +569,8 @@ async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referr
     return snap
 
 
-async def extract_frames(page: Any, config: Any) -> list[FrameSnapshot]:
+async def extract_frames(page: Any, config: Any, main_only: bool = False, mark_new: bool = False) -> list[FrameSnapshot]:
+    """모든 프레임(main_only 면 메인 문서만) 추출. mark_new 면 '더보기' 전부터 있던 요소와 새 요소를 구분."""
     js = extract_js()
     opts = {
         "maxElements": int(config.get("audit.max_elements_per_frame", 8000)),
@@ -435,9 +578,10 @@ async def extract_frames(page: Any, config: Any) -> list[FrameSnapshot]:
         "contrastMax": float(config.get("audit.contrast_threshold", 1.15)),
         "lowContrastMax": float(config.get("audit.low_contrast_threshold", 1.4)),
         "visibilityAs": str(config.get("audit.visibility_hidden_as", "TRANSPARENT") or "TRANSPARENT"),
+        "markNew": bool(mark_new),
     }
     max_depth = int(config.get("audit.max_frame_depth", 5))
-    frames = [f for f in page.frames if not f.is_detached()]
+    frames = [page.main_frame] if main_only else [f for f in page.frames if not f.is_detached()]
     depths = {}
     for f in frames:
         depths[f] = await _frame_depth(f)
@@ -499,6 +643,8 @@ def frame_from_js(index: int, data: dict[str, Any], prefix: str, depth: int) -> 
         setattr(fs, key, list(data.get(key) or []))
     fs.parents = [int(p) if p is not None else -1 for p in (data.get("parents") or [])]
     fs.tags = [str(t) for t in (data.get("tags") or [])]
+    if data.get("newIdx") is not None:
+        fs.new_elements = {int(i) for i in data.get("newIdx") or []}
     fs.truncated = bool(data.get("truncated"))
     fs.extract_ms = int(data.get("ms") or 0)
     return fs
@@ -570,18 +716,11 @@ def _unused() -> Path:  # pragma: no cover - PyInstaller 가 모듈을 수집하
     return Path(".")
 
 
-async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[str]:
-    """스크립트 링크를 눌러 이동하려는 주소만 알아내고 실제 이동·상태 변경 요청은 막음."""
-    if not config.get("audit.click_discovery", True):
-        return []
-    max_clicks = int(config.get("audit.max_clicks_per_page", 30))
-    try:
-        cands = await page.evaluate(DISCOVER_JS, {"bad": _CLICK_BAD, "max": max_clicks, "skip": list(clicked)[:3000]})
-    except Exception:
-        return []
-    if not cands:
-        return []
-    found: list[str] = []
+def _guard(found: list[str], state: dict[str, bool]) -> Any:
+    """클릭하는 동안의 요청 처리: 페이지 이동은 주소만 기록하고 막음, 상태를 바꿀 수 있는 요청 차단.
+
+    state["post_xhr"] 가 참이면 목록·댓글을 불러오는 POST 방식 AJAX(XHR/fetch)는 허용 (더보기·페이지 번호 버튼).
+    """
 
     async def handler(route: Any, request: Any) -> None:
         try:
@@ -589,33 +728,158 @@ async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[s
                 if request.method == "GET":
                     found.append(request.url)
                 await route.abort()
-            elif request.method != "GET":
+            elif request.method != "GET" and not (state.get("post_xhr") and request.resource_type in ("xhr", "fetch")):
                 await route.abort()  # 추천·신고 같은 상태 변경 요청 차단
             else:
                 await route.continue_()
         except Exception:
             pass
 
+    return handler
+
+
+def _harvested_urls(data: dict[str, Any] | None, base: str) -> list[str]:
+    from .urls import urls_from_script
+
+    out: list[str] = []
+    if not data:
+        return out
+    out.extend(str(u) for u in data.get("links") or [])
+    out.extend(str(u) for u in data.get("opened") or [])
+    for code in data.get("codes") or []:
+        out.extend(urls_from_script(str(code), data.get("url") or base))
+    return out
+
+
+def _clean_urls(urls: list[str]) -> list[str]:
+    return [u for u in urls if u and not u.lower().startswith(("javascript:", "about:", "data:", "blob:"))]
+
+
+async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[str]:
+    """스크립트 링크·페이지 번호 버튼을 눌러 이동하려는 주소와 새로 생긴 링크만 알아내고
+    실제 이동·상태 변경 요청은 막음."""
+    if not config.get("audit.click_discovery", True):
+        return []
+    max_clicks = int(config.get("audit.max_clicks_per_page", 30))
+    try:
+        cands = await page.evaluate(DISCOVER_JS, {"bad": _CLICK_BAD, "more": MORE_TEXT_RE, "page": PAGE_TEXT_RE,
+                                                  "max": max_clicks, "skip": list(clicked)[:3000]})
+    except Exception:
+        return []
+    if not cands:
+        return []
+    found: list[str] = []
+    state = {"post_xhr": False}
+    handler = _guard(found, state)
     try:
         await page.route("**/*", handler)
     except Exception:
         return []
+    harvested: dict[str, Any] | None = None
     try:
+        try:
+            await page.evaluate(HARVEST_START_JS)
+        except Exception:
+            pass
         for c in cands:
             clicked.add(c["code"])
+            if c.get("kind") == "ui" and not state["post_xhr"]:
+                await asyncio.sleep(0.15)  # 앞선 onclick 클릭의 요청이 끝난 뒤부터 AJAX POST 허용
+                state["post_xhr"] = True
             try:
                 await page.evaluate(CLICK_JS, c["k"])
             except Exception:
                 pass
-            await asyncio.sleep(0.02)
-        await asyncio.sleep(0.25)
+            await asyncio.sleep(0.05 if c.get("kind") == "ui" else 0.02)
+        await asyncio.sleep(0.1)
+        # AJAX 로 목록을 불러오는 경우 응답이 올 때까지
+        await settle(page, int(float(config.get("audit.idle_ms", 200))), 2500)
         try:
-            found.extend(await page.evaluate("() => window.__ngOpened || []"))
+            harvested = await page.evaluate(HARVEST_END_JS)
         except Exception:
-            pass
+            try:
+                found.extend(await page.evaluate("() => window.__ngOpened || []"))
+            except Exception:
+                pass
     finally:
         try:
             await page.unroute("**/*", handler)
         except Exception:
             pass
-    return [u for u in found if u and not u.lower().startswith(("javascript:", "about:", "data:"))]
+    return _clean_urls(found + _harvested_urls(harvested, page.url))
+
+
+async def relocate_selectors(page: Any, items: list[tuple[Any, int, str]]) -> dict[Any, str]:
+    """items: [(키, 처음 분석 때 요소 인덱스, 선택자)] → {키: 지금 화면에서 그 요소만 가리키는 새 선택자}"""
+    if not items:
+        return {}
+    try:
+        res = await page.evaluate(RELOCATE_JS, [[str(k), int(i), str(sel)] for k, i, sel in items])
+    except Exception as exc:
+        log.debug("선택자 재확인 실패: %s", exc)
+        return {}
+    keys = {str(k): k for k, _, _ in items}
+    return {keys[k]: str(v) for k, v in (res or {}).items() if k in keys and v}
+
+
+async def expand_more(page: Any, config: Any) -> dict[str, Any] | None:
+    """'더보기'·'이전 댓글' 버튼을 눌러 같은 페이지에 덧붙는 댓글·목록을 불러옴.
+
+    이미 분석한 요소는 그대로 두고 새로 생긴 요소만 다시 분석할 수 있도록, 누르기 전 요소를 기억해 둡니다.
+    결과: {clicks, added, removed, url, links} (누를 버튼이 없으면 None)
+    """
+    if not config.get("audit.expand_more", True):
+        return None
+    max_clicks = int(config.get("audit.max_more_clicks", 5))
+    if max_clicks <= 0:
+        return None
+    opts = {"bad": _CLICK_BAD, "more": MORE_TEXT_RE}
+    try:
+        cands = await page.evaluate(MORE_FIND_JS, opts)
+    except Exception:
+        return None
+    if not cands:
+        return None
+    found: list[str] = []
+    handler = _guard(found, {"post_xhr": True})
+    try:
+        await page.route("**/*", handler)
+    except Exception:
+        return None
+    idle = int(float(config.get("audit.idle_ms", 200)))
+    clicks = 0
+    stale = 0
+    harvested: dict[str, Any] | None = None
+    stats: dict[str, Any] = {}
+    try:
+        await page.evaluate(HARVEST_START_JS)
+        while cands and clicks < max_clicks and stale < 3:
+            before = await page.evaluate(STABLE_JS)
+            await page.evaluate(MORE_CLICK_JS, cands[0]["k"])
+            clicks += 1
+            await asyncio.sleep(0.05)
+            await settle(page, idle, 3000)
+            if await page.evaluate(STABLE_JS) != before:
+                stale = 0
+                await page.evaluate(MORE_AGAIN_JS)
+            else:
+                stale += 1
+            cands = await page.evaluate(MORE_FIND_JS, opts)
+        harvested = await page.evaluate(HARVEST_END_JS)
+        stats = await page.evaluate(MORE_STATS_JS)
+    except Exception as exc:
+        log.debug("더보기 불러오기 실패 %s: %s", page.url, exc)
+    finally:
+        try:
+            await page.unroute("**/*", handler)
+        except Exception:
+            pass
+    if not clicks:
+        return None
+    return {
+        "clicks": clicks,
+        "added": int(stats.get("added") or 0),
+        "removed": int(stats.get("removed") or 0),
+        "url": (harvested or {}).get("url") or page.url,
+        "links": _clean_urls(found + _harvested_urls(harvested, page.url)),
+    }
