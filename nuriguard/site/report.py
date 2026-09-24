@@ -18,6 +18,7 @@ TECHNIQUE_HELP = {
     "ETC": "모집요강 4종 외에 추가로 찾은 유형입니다. 근거와 위치를 확인해 조치하세요.",
 }
 STATUS_LABELS = {"new": "확인 필요", "confirmed": "불법광고 확인", "false_positive": "오탐", "resolved": "조치 완료"}
+CHANGE_LABELS = {"new": "이전 점검 대비 신규", "existing": "이전부터 계속", "reappeared": "조치 뒤 재발"}
 COLORS = {"HOMOGLYPH": "#7a5af8", "JAMO": "#0e9384", "TRANSPARENT": "#dc6803", "OFFSCREEN": "#d92d20", "ETC": "#475467"}
 
 
@@ -52,9 +53,13 @@ def render_html(summary: dict[str, Any], findings: list[SiteFinding], extra: lis
                 f"<td><span class='tag' style='background:{color}'>{_e(technique_label(f))}</span></td>"
                 f"<td><a href='{_e(f.url)}'>{_e(f.url)}</a><div class='sub'>{_e(f.page_title)}</div></td>"
                 f"<td><code>{_e(f.location)}</code></td>"
-                f"<td class='ev'>{_e(f.evidence_text)}</td>"
+                f"<td class='ev'>{_e(f.evidence_text)}"
+                + (f"<div><a href='{_e(Path(f.detail['evidence_image']).as_uri())}'>근거 화면</a></div>" if f.detail.get("evidence_image") else "")
+                + "</td>"
                 f"<td class='sub'>{_e(f.reason)}</td>"
-                f"<td>{_e(STATUS_LABELS.get(f.status, f.status))}{('<div class=sub>' + _e(f.memo) + '</div>') if f.memo else ''}</td>"
+                f"<td>{_e(STATUS_LABELS.get(f.status, f.status))}"
+                f"{('<div class=sub>' + _e(CHANGE_LABELS.get(f.detail.get('change', ''), '')) + '</div>') if f.detail.get('change') else ''}"
+                f"{('<div class=sub>' + _e(f.memo) + '</div>') if f.memo else ''}</td>"
                 "</tr>"
             )
         return "".join(out) or "<tr><td colspan=7>검출 없음</td></tr>"

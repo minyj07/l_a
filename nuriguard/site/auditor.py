@@ -409,8 +409,57 @@ class SiteAuditor:
                     if self.cb.on_finding:
                         self.cb.on_finding(f)
             self._phase("extras_done", {"extra_findings": len(result.extra_findings)})
+        try:
+            self._compare_previous(result)
+        except Exception:
+            log.exception("이전 점검 비교 실패")
         result.run_dir = str(self._save_history(result))
         return result
+
+    def _compare_previous(self, result: AuditResult) -> None:
+        """같은 사이트의 직전 점검과 비교: 신규/계속/재발 표시, 처리 상태·메모 이어받기 (result.json 에는 영향 없음)."""
+        base = app_paths.data_dir() / "audits"
+        if not base.is_dir():
+            return
+        key = compare_key(normalize_entry(result.entry_url))
+        prev_dir, prev = None, None
+        for f in sorted(base.glob("*/audit.json"), reverse=True):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if compare_key(normalize_entry(data.get("summary", {}).get("entry_url", ""))) == key:
+                prev_dir, prev = f.parent, data
+                break
+        if prev is None:
+            return
+
+        def fkey(url: str, loc: str, tech: str, extra: str) -> tuple[str, str, str, str]:
+            return compare_key(url), " ".join((loc or "").split()), tech, extra or ""
+
+        prev_map = {fkey(d.get("url", ""), d.get("location", ""), d.get("technique", ""), d.get("extra_finding", "")): d
+                    for d in list(prev.get("findings", [])) + list(prev.get("extra_findings", []))}
+        seen = set()
+        counts = {"new": 0, "existing": 0, "reappeared": 0}
+        for f in list(result.findings) + list(result.extra_findings):
+            k = fkey(f.url, f.location, f.technique, f.extra_finding)
+            seen.add(k)
+            p = prev_map.get(k)
+            if p is None:
+                f.detail["change"] = "new"
+                counts["new"] += 1
+            elif p.get("status") == "resolved":
+                f.detail["change"] = "reappeared"   # 조치 완료로 표시했는데 다시 나타남
+                f.memo = p.get("memo", "")
+                counts["reappeared"] += 1
+            else:
+                f.detail["change"] = "existing"
+                f.status = p.get("status", "new") or "new"
+                f.memo = p.get("memo", "")
+                counts["existing"] += 1
+        gone = [d for k, d in prev_map.items() if k not in seen]
+        result.stats["compare"] = {"previous_run": str(prev_dir), "previous_started": prev.get("meta", {}).get("started_at", ""),
+                                   "gone": len(gone), **counts}
 
     # ------------------------------------------------------------------
     def _verify_gray(self, raw: list[ElementFinding], t0: float, deadline: float | None) -> list[ElementFinding]:

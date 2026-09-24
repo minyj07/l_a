@@ -281,3 +281,42 @@ def test_browser_crash_recovery(site):
 
     frames, restarts = asyncio.run(run())
     assert frames >= 2 and restarts == 1
+
+
+def test_compare_with_previous_audit(site, tmp_path):
+    """같은 사이트를 다시 점검하면 이전 처리 상태·메모를 이어받고 신규/계속/재발을 표시."""
+    from nuriguard.site.auditor import run_audit
+
+    cfg = _cfg(tmp_path, engine="static")
+    first = run_audit(cfg, site + "/", out_dir=tmp_path / "r1")
+    assert first.stats.get("compare") is None or first.stats["compare"]["new"] >= 0
+    data = json.loads((Path(first.run_dir) / "audit.json").read_text(encoding="utf-8"))
+    data["findings"][0]["status"] = "false_positive"
+    data["findings"][0]["memo"] = "정상 문구"
+    data["findings"][1]["status"] = "resolved"
+    (Path(first.run_dir) / "audit.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    import time
+
+    time.sleep(1.1)  # 이력 폴더 이름(초 단위)이 겹치지 않도록
+    second = run_audit(cfg, site + "/", out_dir=tmp_path / "r2")
+    cmp = second.stats["compare"]
+    assert cmp["existing"] >= 1 and cmp["reappeared"] == 1 and cmp["gone"] == 0
+    by_key = {(f.url, f.location, f.technique): f for f in second.findings}
+    f0 = data["findings"][0]
+    carried = by_key[(f0["url"], f0["location"], f0["technique"])]
+    assert carried.status == "false_positive" and carried.memo == "정상 문구"
+    # result.json 은 처리 상태와 무관하게 검출 결과 그대로
+    assert len(json.loads((tmp_path / "r2" / "result.json").read_text(encoding="utf-8"))["findings"]) == len(second.findings)
+
+
+@pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
+def test_evidence_capture(site, tmp_path):
+    """검출 요소(iframe 안 포함)의 숨김을 풀고 강조한 근거 화면 저장."""
+    from nuriguard.site.evidence import capture_evidence
+
+    res = capture_evidence(Config(), site + "/board/view?id=1180",
+                           f'iframe[src="{site}/widget/notice.html"] >>> div.wrap > span.hidden-link', tmp_path / "ev.png")
+    assert res["ok"], res
+    assert (tmp_path / "ev.png").stat().st_size > 1000 and "position" in res["revealed"]
+    bad = capture_evidence(Config(), site + "/", "p", tmp_path / "bad.png")
+    assert not bad["ok"] and "특정할 수 없음" in bad["error"]

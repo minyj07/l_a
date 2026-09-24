@@ -54,8 +54,11 @@ def _e(s: Any) -> str:
     return html.escape(str(s if s is not None else ""))
 
 
+CHANGE_LABELS = {"new": "신규", "existing": "계속", "reappeared": "재발"}
+
+
 class FindingModel(QAbstractTableModel):
-    HEADERS = ["ID", "유형", "페이지", "위치 (CSS 선택자)", "근거 원문", "신뢰도", "상태"]
+    HEADERS = ["ID", "유형", "페이지", "위치 (CSS 선택자)", "근거 원문", "신뢰도", "상태", "변화"]
 
     def __init__(self) -> None:
         super().__init__()
@@ -110,8 +113,12 @@ class FindingModel(QAbstractTableModel):
                 return f"{f.confidence:.2f}"
             if c == 6:
                 return STATUS_LABELS.get(f.status, f.status)
+            if c == 7:
+                return CHANGE_LABELS.get(f.detail.get("change", ""), "")
         if role == Qt.ForegroundRole and c == 1:
             return QColor(COLORS.get(f.technique, "#475467"))
+        if role == Qt.ForegroundRole and c == 7 and f.detail.get("change") in ("new", "reappeared"):
+            return QColor("#d92d20")
         if role == Qt.BackgroundRole:
             if f.status == "false_positive":
                 return QColor(235, 235, 235)
@@ -287,7 +294,7 @@ class AuditTab(QWidget):
         self.detail.setOpenExternalLinks(True)
         rl.addWidget(self.detail, 1)
         brow = QHBoxLayout()
-        for text, slot in (("선택자 복사", self._copy_selector), ("페이지 열기", self._open_page),
+        for text, slot in (("선택자 복사", self._copy_selector), ("페이지 열기", self._open_page), ("근거 화면", self._evidence),
                            ("불법광고 확인", lambda: self._set_status("confirmed")), ("오탐", lambda: self._set_status("false_positive")),
                            ("조치 완료", lambda: self._set_status("resolved")), ("메모", self._memo)):
             b = QPushButton(text)
@@ -329,7 +336,7 @@ class AuditTab(QWidget):
         h = v.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(False)
-        for col, w in enumerate((60, 150, 170, 260, 260, 60, 90)):
+        for col, w in enumerate((60, 150, 170, 260, 260, 60, 90, 50)):
             v.setColumnWidth(col, w)
         v.selectionModel().currentRowChanged.connect(self._row_changed)
         v.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -503,6 +510,10 @@ class AuditTab(QWidget):
             msg = "중지됨 · " + msg
         if result.timed_out:
             msg += " (시간 예산 초과로 일부만 점검)"
+        cmp = result.stats.get("compare")
+        if cmp:
+            msg += (f"\n이전 점검({cmp.get('previous_started', '')}) 대비: 신규 {cmp.get('new', 0)} · 계속 {cmp.get('existing', 0)}"
+                    f" · 재발 {cmp.get('reappeared', 0)} · 사라짐 {cmp.get('gone', 0)} (처리 상태·메모는 이어서 표시)")
         self.status.setText(msg)
         self.load_history()
         if self._score_after:
@@ -576,6 +587,40 @@ class AuditTab(QWidget):
         it = self.pages_table.item(row, 0)
         if it:
             QDesktopServices.openUrl(QUrl(it.text()))
+
+    def _evidence(self) -> None:
+        """선택한 검출 요소의 숨김을 풀고 강조한 화면을 저장해 보여 줌."""
+        f = self._current()
+        if f is None:
+            return
+        cfg = self.state.config
+        folder = (self.run_dir or app_paths.data_dir()) / "evidence"
+        out = folder / f"{(f.id or 'finding')}_{f.technique}.png"
+        url, loc = f.url, f.location
+        self._evidence_target = f
+
+        def job(w: Worker) -> Any:
+            from ..site.evidence import capture_evidence
+
+            return capture_evidence(cfg, url, loc, out)
+
+        worker = Worker(job)
+        worker.finished.connect(self._evidence_done)
+        worker.failed.connect(self._score_failed)
+        self._evidence_worker = worker
+        self.status.setText("근거 화면을 만드는 중… (페이지를 열어 숨김을 풀고 강조)")
+        start_worker(self, worker)
+
+    def _evidence_done(self, res: Any) -> None:
+        if not res.get("ok"):
+            QMessageBox.warning(self, "근거 화면", f"만들지 못했습니다: {res.get('error', '')}\n(페이지 내용이 바뀌었거나 접속할 수 없는 경우)")
+            return
+        f = getattr(self, "_evidence_target", None)
+        if f is not None:
+            f.detail["evidence_image"] = res["path"]
+            self._save_run()
+        self.status.setText(f"근거 화면 저장: {res['path']} (풀어 준 숨김: {', '.join(res.get('revealed') or []) or '없음'})")
+        open_path(Path(res["path"]))
 
     def _set_status(self, status: str) -> None:
         f = self._current()
