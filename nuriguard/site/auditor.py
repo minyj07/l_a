@@ -626,12 +626,12 @@ class _Crawl:
             try:
                 while True:
                     try:
-                        item = await asyncio.wait_for(queue.get(), timeout=0.25)
-                    except asyncio.TimeoutError:
-                        if queue.empty() and active[0] == 0:
+                        item = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        # 다른 탭이 아직 페이지를 처리 중이면 새 링크가 들어올 수 있으므로 잠시 대기
+                        if active[0] == 0 or self.a.cancel_event.is_set() or self._time_up():
                             return
-                        if self.a.cancel_event.is_set() or self._time_up():
-                            return
+                        await asyncio.sleep(0.05)
                         continue
                     active[0] += 1
                     try:
