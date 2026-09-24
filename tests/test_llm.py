@@ -53,3 +53,29 @@ def test_verifier_in_pipeline(config, tiny_model):
     assert v is not None and not v.error, v
     assert res.llm_probability is not None
     eng.close()
+
+
+def test_site_audit_gray_candidates_verified_by_llm(tiny_model, tmp_path):
+    """사이트 점검: 애매한 후보 문구만 sLLM 으로 재확인 (탐지 완료 전, 시간 예산 안)."""
+    from nuriguard.config import Config
+    from nuriguard.site.auditor import SiteAuditor
+    from nuriguard.site.model import ElementFinding
+
+    cfg = Config()
+    cfg.set_runtime("llm.model_path", str(tiny_model))
+    cfg.set_runtime("llm.n_ctx", 1024)
+    cfg.set_runtime("llm.isolate_process", False)
+    cfg.set_runtime("audit.llm_threshold", 0.0)  # 무작위 모델이므로 확률과 무관하게 확인되도록
+    aud = SiteAuditor(cfg)
+    aud.prepare()
+    assert aud.llm is not None and aud.llm.available(wait=60)
+    gray = ElementFinding(technique="OFFSCREEN", evidence="회원 가입 이벤트 상담 문의", frame=0, element=1,
+                          location="div.x", url="http://x/", detail={"gray": True})
+    sure = ElementFinding(technique="JAMO", evidence="ㅋㅏㅈㅣㄴㅗ", frame=0, element=2, location="p.y", url="http://x/",
+                          detail={"gray": False})
+    import time
+
+    out = aud._verify_gray([gray, sure], time.monotonic(), None)
+    assert sure in out and gray in out
+    assert "llm" in gray.detail and gray.detail["gray"] is False
+    aud.close()

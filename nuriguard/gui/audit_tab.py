@@ -16,6 +16,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyMod
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -258,6 +259,9 @@ class AuditTab(QWidget):
         self.search.setPlaceholderText("검색 (주소·위치·문구)")
         self.search.textChanged.connect(self._search_changed)
         frow.addWidget(self.search, 1)
+        self.hide_fp = QCheckBox("오탐 숨기기")
+        self.hide_fp.toggled.connect(self._hide_fp_changed)
+        frow.addWidget(self.hide_fp)
         ll.addLayout(frow)
 
         self.inner = QTabWidget()
@@ -346,6 +350,10 @@ class AuditTab(QWidget):
     def _search_changed(self, text: str) -> None:
         self.proxy.set(text=text)
         self.extra_proxy.set(text=text)
+
+    def _hide_fp_changed(self, on: bool) -> None:
+        self.proxy.set(hide_fp=on)
+        self.extra_proxy.set(hide_fp=on)
 
     def _set_cards(self, counts: dict[str, int]) -> None:
         for key, w in self.cards.items():
