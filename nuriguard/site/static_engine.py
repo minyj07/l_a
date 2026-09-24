@@ -437,24 +437,25 @@ class StaticAnalyzer:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
             if comp["visibility"] in ("hidden", "collapse"):
                 hide.append(("TRANSPARENT", f"visibility:{comp['visibility']}", self._run_top(doc, el, "visibility")))
-            col = comp["color"]
             fill = comp["fill"]
+            # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색
+            col = fill if fill is not None else comp["color"]
+            ckey = "fill" if fill is not None else "color"
             shadow = comp["shadow"] not in ("none", "", None)
             cr = None
-            if fill is not None and fill[3] <= 0.1 and not shadow:
-                hide.append(("TRANSPARENT", "-webkit-text-fill-color:transparent", self._run_top(doc, el, "fill")))
-            elif col is not None and col[3] <= 0.1 and not shadow:
-                hide.append(("TRANSPARENT", "color:transparent", self._run_top(doc, el, "color")))
+            if col is not None and col[3] <= 0.1 and not shadow:
+                hide.append(("TRANSPARENT", ("-webkit-text-fill-color" if fill is not None else "color") + ":transparent",
+                             self._run_top(doc, el, ckey)))
             elif col is not None:
                 bg, bg_origin = self._bg(doc, el)
                 if bg is not None:
                     cr = contrast(over(col, bg), bg)
                     if cr <= self.contrast_max and not shadow:
-                        ctop = self._run_top(doc, el, "color")
+                        ctop = self._run_top(doc, el, ckey)
                         origin = bg_origin if (bg_origin is not None and ctop in bg_origin.iterancestors()) else ctop
                         hide.append(("TRANSPARENT", f"color:rgb{tuple(round(x) for x in col[:3])} on background:rgb{tuple(round(x) for x in bg[:3])}", origin))
                     elif cr <= self.low_max and not shadow:
-                        hide.append(("LOW_CONTRAST", f"contrast {cr:.2f}:1", self._run_top(doc, el, "color")))
+                        hide.append(("LOW_CONTRAST", f"contrast {cr:.2f}:1", self._run_top(doc, el, ckey)))
             if dn is None:
                 off = self._offscreen_origin(doc, el)
                 if off is not None:
@@ -571,7 +572,8 @@ class StaticEngine:
         from ..loaders.fetch import Fetcher
 
         self.config = config
-        self.fetcher = Fetcher(config)
+        # 점검 대상 사이트 하나를 여러 작업이 동시에 읽으므로 같은 호스트 요청 간격(per_host_delay)은 두지 않음
+        self.fetcher = Fetcher(config.copy({"network": {"per_host_delay_sec": 0}}) if hasattr(config, "copy") else config)
         self.label = "정적 분석(자바스크립트 미실행)"
         self.max_workers = int(config.get("audit.static_workers", 8))
         self._css_cache: dict[str, str | None] = {}
@@ -664,6 +666,9 @@ class StaticEngine:
         return res
 
     async def prepare_deferred(self, snap: PageSnapshot) -> None:
+        return None
+
+    async def discover(self, handle: Any, snap: PageSnapshot) -> None:
         return None
 
     def detach(self, snap: PageSnapshot) -> None:

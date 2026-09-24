@@ -80,6 +80,20 @@ _JUNG_INDEX = {c: i for i, c in enumerate(_JUNGSEONG)}
 _JONG_INDEX = {c: i for i, c in enumerate(_JONGSEONG) if c}
 # 자음 자모 바로 뒤에서만 모음으로 해석하는 유사 문자
 _VOWEL_LOOKALIKE = {"r": "ㅏ", "l": "ㅣ", "i": "ㅣ", "1": "ㅣ", "|": "ㅣ"}
+# 모음 자모(또는 한글 문맥의 모음 대용 문자) 앞에서만 자음으로 해석하는 숫자 (0l벤트 → 이벤트)
+_CONS_LOOKALIKE = {"0": "ㅇ", "7": "ㄱ"}
+# 자모 사이에 끼운 공백·기호 (ㅋ ㅏ ㅈ ㅣ ㄴ ㅗ, ㅋ.ㅏ.ㅈ.ㅣ)
+_JAMO_GAP_RE = re.compile(r"(?<=[\u3131-\u318e])[ \t.\-_·•*~|/,:;^+=]{1,3}(?=[\u3131-\u318e])")
+
+
+_DIGIT_CONS_RE = re.compile(r"(?<![0-9])[07][lI1|r][가-힣]")
+
+
+def join_jamo_runs(text: str) -> str:
+    """자모 사이에 끼운 공백·기호를 없애 조합할 수 있게 함."""
+    if not text or not any(_JAMO_START <= ord(c) <= _JAMO_END for c in text):
+        return text
+    return _JAMO_GAP_RE.sub("", text)
 
 
 def strip_invisible(text: str) -> str:
@@ -103,6 +117,7 @@ def normalize(text: str) -> str:
     t = t.lower().translate(_HOMOGLYPH_TABLE)
     t = _WS_RE.sub(" ", t)
     t = _MULTI_NL_RE.sub("\n\n", t)
+    t = join_jamo_runs(t)
     return t.strip()
 
 
@@ -126,14 +141,21 @@ def compose_jamo(text: str) -> str:
     """
     if not text:
         return text
-    # 빠른 경로: 호환 자모가 없으면 그대로
-    if not any(_JAMO_START <= ord(c) <= _JAMO_END for c in text):
+    # 빠른 경로: 호환 자모도, 자음 대용 숫자(0l벤트)도 없으면 그대로
+    if not any(_JAMO_START <= ord(c) <= _JAMO_END for c in text) and not _DIGIT_CONS_RE.search(text):
         return text
     out: list[str] = []
     i, n = 0, len(text)
     while i < n:
         c = text[i]
         cho = _CHO_INDEX.get(c)
+        if cho is None and c in _CONS_LOOKALIKE and i + 1 < n:
+            # 숫자 0/7 이 모음 자모 앞에 오거나, 모음 대용 문자 뒤에 한글이 이어지면 자음으로 해석
+            nxt = text[i + 1]
+            after = text[i + 2] if i + 2 < n else ""
+            if nxt in _JUNG_INDEX or (nxt in _VOWEL_LOOKALIKE and after and ("가" <= after <= "힣" or _JAMO_START <= ord(after) <= _JAMO_END)):
+                if not (i > 0 and text[i - 1].isdigit()):
+                    cho = _CHO_INDEX[_CONS_LOOKALIKE[c]]
         if cho is not None and i + 1 < n:
             v_char = text[i + 1]
             v_char = _VOWEL_LOOKALIKE.get(v_char, v_char)

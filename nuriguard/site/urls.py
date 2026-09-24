@@ -165,3 +165,27 @@ def normalize_link(href: str, base: str) -> str:
     except ValueError:
         return ""
     return strip_fragment(absu)
+
+
+# 목록 상태(쪽 번호·검색어·정렬 등)만 나타내는 쿼리 이름 - 같은 게시글을 여러 주소로 연결할 때 붙는 값
+LIST_STATE_PARAMS = {
+    "page", "pageindex", "pageno", "pagenum", "pagenumber", "cpage", "curpage", "currpage", "currentpage", "npage",
+    "pg", "start", "offset", "limit", "rows", "listsize", "pagesize", "perpage", "pageunit", "recordcountperpage",
+    "searchcnd", "searchwrd", "searchkeyword", "searchcondition", "searchtype", "searchword", "keyword", "kwd",
+    "sort", "order", "orderby", "sortorder", "sortfield", "listtype", "viewtype", "sca", "stx", "sfl", "sop", "spt",
+    "sst", "sod", "menuno", "menuid", "mid", "tab", "ref", "from", "utm_source", "utm_medium", "utm_campaign",
+}
+_INDEX_RE = re.compile(r"/(index|default)\.(html?|php|jsp|asp|aspx|do)$", re.I)
+
+
+def alias_key(url: str) -> str:
+    """같은 페이지를 가리키는 다른 주소(목록 상태 쿼리, index 파일)를 하나로 묶는 키."""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    host = _host_port(parts)
+    path = _INDEX_RE.sub("/", unquote(parts.path or ""))
+    path = re.sub(r"/+$", "", path)
+    pairs = sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() not in LIST_STATE_PARAMS)
+    query = urlencode(pairs, doseq=True)
+    return host + path + ("?" + query if query else "")

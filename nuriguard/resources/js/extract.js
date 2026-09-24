@@ -291,6 +291,26 @@
   };
   const FAR_RIGHT = Math.max(vw, 1280) + 1000;
   const offRect = (r) => (r[0] + r[2] <= 0 || r[1] + r[3] <= 0 || r[0] >= docW || r[1] >= docH || r[0] >= FAR_RIGHT);
+  // 위치 지정 요소의 선언값이 극단적으로 먼 경우 (예: top:99999px, bottom:-9999px) - 스크롤 영역에 포함돼 좌표로는 못 잡는 경우 대비
+  const farMap = new Map();
+  const farPositioned = (el) => {
+    if (!el || el.nodeType !== 1 || el === root || el === body) return null;
+    if (farMap.has(el)) return farMap.get(el);
+    const c = cs(el);
+    let res = null;
+    if (c.position === 'absolute' || c.position === 'fixed' || c.position === 'relative') {
+      const t = parseFloat(c.top), b = parseFloat(c.bottom), l = parseFloat(c.left), r = parseFloat(c.right);
+      const parts = [];
+      if (!isNaN(t) && c.top !== 'auto' && (t >= 5000 || t <= -3000)) parts.push('top:' + c.top);
+      if (!isNaN(b) && c.bottom !== 'auto' && b <= -3000) parts.push('bottom:' + c.bottom);
+      if (!isNaN(l) && c.left !== 'auto' && (l >= 3000 || l <= -3000)) parts.push('left:' + c.left);
+      if (!isNaN(r) && c.right !== 'auto' && r <= -3000) parts.push('right:' + c.right);
+      if (parts.length) res = [el, 'position:' + c.position + ';' + parts.join(';')];
+    }
+    if (!res) res = farPositioned(el.parentElement);
+    farMap.set(el, res);
+    return res;
+  };
   const textRects = (el) => {
     const out = [];
     const rng = d.createRange();
@@ -316,27 +336,31 @@
     // visibility:hidden (레이아웃은 남기고 시각적으로만 숨김 → 투명 텍스트로 분류)
     if (c.visibility === 'hidden' || c.visibility === 'collapse') hide.push(['TRANSPARENT', 'visibility:' + c.visibility, runTop(el, 'visibility', c.visibility)]);
     // 글자색 투명 / 배경색과 같은 색
-    const col = parseColor(c.color);
-    const fill = parseColor(c.webkitTextFillColor || '');
+    const col0 = parseColor(c.color);
+    const fillRaw = c.webkitTextFillColor || '';
+    const fill = parseColor(fillRaw);
+    // 실제로 그려지는 글자색: -webkit-text-fill-color 가 따로 지정되면 그 색
+    const fillSet = !!(fill && fillRaw !== c.color);
+    const col = fillSet ? fill : col0;
+    const colProp = fillSet ? 'webkitTextFillColor' : 'color';
+    const colVal = fillSet ? fillRaw : c.color;
     let cr = null, bgc = null;
     const clipText = (c.webkitBackgroundClip === 'text' || c.backgroundClip === 'text');
     const stroke = parseFloat(c.webkitTextStrokeWidth || '0') > 0;
     const shadow = c.textShadow && c.textShadow !== 'none';
-    if (fill && fill[3] <= 0.1 && col && !clipText && !stroke && !shadow && fill !== col && (c.webkitTextFillColor !== c.color)) {
-      hide.push(['TRANSPARENT', '-webkit-text-fill-color:' + c.webkitTextFillColor, runTop(el, 'webkitTextFillColor', c.webkitTextFillColor)]);
-    } else if (col && col[3] <= 0.1 && !stroke && !shadow) {
-      hide.push(['TRANSPARENT', 'color:' + c.color, runTop(el, 'color', c.color)]);
-    } else if (col) {
+    if (col && col[3] <= 0.1 && !stroke && !shadow && !(fillSet && clipText)) {
+      hide.push(['TRANSPARENT', (fillSet ? '-webkit-text-fill-color:' : 'color:') + colVal, runTop(el, colProp, colVal)]);
+    } else if (col && !(fillSet && clipText)) {
       const bg = effectiveBg(el);
       if (!bg.unknown) {
         const fg = over(col, bg.c);
         bgc = bg.c;
         cr = contrast(fg, bg.c);
         if (cr <= CONTRAST_MAX && !stroke && !shadow) {
-          const colorTop = runTop(el, 'color', c.color);
-          hide.push(['TRANSPARENT', 'color:' + c.color + ' on background:rgb(' + bg.c.slice(0, 3).map(Math.round).join(', ') + ')', deeper(colorTop, bg.origin)]);
+          const colorTop = runTop(el, colProp, colVal);
+          hide.push(['TRANSPARENT', (fillSet ? '-webkit-text-fill-color:' : 'color:') + colVal + ' on background:rgb(' + bg.c.slice(0, 3).map(Math.round).join(', ') + ')', deeper(colorTop, bg.origin)]);
         } else if (cr <= LOWCON_MAX && !stroke && !shadow) {
-          const colorTop = runTop(el, 'color', c.color);
+          const colorTop = runTop(el, colProp, colVal);
           hide.push(['LOW_CONTRAST', 'contrast ' + cr.toFixed(2) + ':1', deeper(colorTop, bg.origin)]);
         }
       }
@@ -359,7 +383,12 @@
     let rects = null;
     if (!dn) {
       rects = textRects(el);
-      if (rects.length && rects.every(offRect)) {
+      // 좌표상 문서 안이지만 아주 먼 곳(아래 5000px 이상 / 오른쪽 3000px 이상)에 선언값으로 밀어낸 경우
+      const farRect = rects.length && rects.every((r) => r[1] >= 5000 || r[0] >= 3000);
+      const far = farRect ? farPositioned(el) : null;
+      if (rects.length && !rects.every(offRect) && far) {
+        hide.push(['OFFSCREEN', far[1], far[0]]);
+      } else if (rects.length && rects.every(offRect)) {
         const own = rectOf(el);
         let origin = null, why = '';
         if (!offRect(own) && own[2] > 0) {

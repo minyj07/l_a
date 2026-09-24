@@ -67,7 +67,7 @@ def test_audit_tab_test_site(app, tmp_path, monkeypatch):
     t.mode.setCurrentIndex(1)  # 빠름
     t._test_site()
     _wait(app, lambda: not t.running and shown, timeout=240)
-    assert len(t.model.rows) >= 20
+    assert len(t.model.rows) >= 26
     assert "탐지 완료" in t.status.text()
     assert shown and "정답 검출" in shown[0]
     assert (tmp_path / "result.json").exists()

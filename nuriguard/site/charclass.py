@@ -126,12 +126,16 @@ def confusables(text: str) -> ConfusableInfo:
             found = [c for c in found if unicodedata.name(c, "").find("LATIN") >= 0 or unicodedata.name(c, "").find("REGIONAL") >= 0]
         setattr(info, attr, len(found))
         note(found)
-    # 'ㅋr지노' 처럼 자음 자모 뒤에 모음 대신 영문 r/l/I/1/| 사용
+    # 'ㅋr지노' 처럼 자음 자모 뒤에 모음 대신 영문 r/l/I/1/| 사용, '0l벤트' 처럼 자음 대신 숫자 사용
     vl = 0
     for i in range(len(text) - 1):
         if text[i] in _CHO and text[i + 1] in _VOWEL_LOOKALIKE:
             vl += 1
             note([text[i] + text[i + 1]])
+        elif text[i] in "07" and (i == 0 or not text[i - 1].isdigit()) and (
+                text[i + 1] in _VOW or (text[i + 1] in _VOWEL_LOOKALIKE and i + 2 < len(text) and "가" <= text[i + 2] <= "힣")):
+            vl += 1
+            note([text[i:i + 3]])
     info.vowel_lookalike = vl
     lw = [w for w in _LEET_WORD_RE.findall(text) if not w.isdigit() and not re.fullmatch(r"(?i)[a-z]+\d+", w)]
     info.leet_words = len(lw)
@@ -173,6 +177,9 @@ def jamo_info(text: str) -> JamoInfo:
     info = JamoInfo()
     if not text:
         return info
+    from ..core.textnorm import join_jamo_runs
+
+    text = join_jamo_runs(text)  # ㅋ ㅏ ㅈ ㅣ 처럼 띄어 쓴 자모도 분해 음절로 셈
     samples: list[str] = []
     i, n = 0, len(text)
     while i < n - 1:

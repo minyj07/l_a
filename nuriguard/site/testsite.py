@@ -2,7 +2,7 @@
 
 실행:  nuriguard testsite --port 8765   (또는 python -m nuriguard.site.testsite)
 주소:  http://127.0.0.1:8765/
-정답:  nuriguard/resources/test_site/answers.json (공모전 모집요강 예시 문구로 만든 4종 21건)
+정답:  nuriguard/resources/test_site/answers.json (모집요강 예시 문구 21건 + 추가 사례 8건, 4종 29건)
 
 라우팅
 - /board/list?page=N  → www/board/list_N.html (page 생략 시 1)

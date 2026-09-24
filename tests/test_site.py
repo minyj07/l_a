@@ -111,9 +111,9 @@ def test_static_engine_on_test_site(site, tmp_path):
     res = run_audit(cfg, site + "/", out_dir=tmp_path)
     assert res.result_path and validate_file(Path(res.result_path)) == []
     rep = score(res.result_path, load_answers("test", base=site), cfg, resolver="static")
-    # 자바스크립트로 불러오는 댓글 1건을 빼고 모두 찾아야 하고, 오탐은 없어야 함
+    # 자바스크립트로만 만드는 댓글 1건·스크립트 링크로만 가는 글 2건을 빼고 모두 찾아야 하고, 오탐은 없어야 함
     assert rep.fp == 0, rep.false_positives
-    assert rep.tp >= 20, rep.misses
+    assert rep.tp >= rep.answers - 3, rep.misses
     from nuriguard.site.testsite import Handler
 
     assert not Handler.forbidden_hits  # 삭제 링크는 방문하지 않음
@@ -128,8 +128,11 @@ def test_browser_engine_on_test_site(site, tmp_path):
     res = run_audit(cfg, site + "/", out_dir=tmp_path)
     assert "브라우저" in res.engine or "Chrom" in res.engine or "Edge" in res.engine or res.engine
     rep = score(res.result_path, load_answers("test", base=site), cfg, resolver="browser")
-    assert rep.tp == rep.answers == 21, (rep.misses, rep.false_positives)
+    assert rep.tp == rep.answers == 29, (rep.misses, rep.false_positives)
     assert rep.fp == 0
+    pages = {p.url.replace(site, ""): p for p in res.pages}
+    assert "/board/view?id=1240" in pages  # javascript: 링크로만 갈 수 있는 글도 탐색
+    assert pages["/board/view?id=1024&page=1"].duplicate_of  # 목록 상태 쿼리만 다른 같은 글은 중복 처리
     extra = json.loads(Path(res.extra_path).read_text(encoding="utf-8"))["findings"]
     kinds = {f["extra_finding"].split("(")[0] for f in extra}
     assert {"PLAIN_AD", "ILLEGAL_LINK"} <= kinds
@@ -164,7 +167,7 @@ def test_cli_audit_static(site, tmp_path):
                        capture_output=True, text=True, encoding="utf-8", env=env, timeout=300)
     assert r.returncode == 0, r.stderr
     summary = json.loads(r.stdout[r.stdout.index("{"):])
-    assert summary["findings"] >= 20
+    assert summary["findings"] >= 26
     assert (tmp_path / "result.json").exists() and (tmp_path / "result_extra.json").exists()
     r2 = subprocess.run([sys.executable, "-m", "nuriguard.cli", "score", str(tmp_path / "result.json"), "test", "--base", site,
                          "--resolver", "static"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=300)

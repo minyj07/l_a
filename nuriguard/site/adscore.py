@@ -144,6 +144,11 @@ class AdScorer:
         if not is_ad and a.strong_contact and a.hits and context != "visible":
             is_ad = True
             score = max(score, th)
+        # 숨기거나 변형한 문구에 강한 연락 채널 + 광고 신호 2개 이상 → 유형 키워드가 없어도 광고 (기타)
+        if not is_ad and a.strong_contact and len(ad_terms) >= 2 and context in ("hidden", "obfuscated", "comment", "attribute"):
+            is_ad = True
+            score = max(score, th)
+            category = category or "other"
         gray = False
         if not is_ad:
             if score >= max(0.05, th - self.gray_margin):

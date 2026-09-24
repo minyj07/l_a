@@ -124,9 +124,9 @@ jobs:
               $out = & $exe score "smoke_audit_$name\result.json" test --base http://127.0.0.1:8765 | Out-String
               Write-Host "[$name]"; Write-Host $out
             }
-            # Edge(브라우저) 점검은 정답 21건을 모두 찾아야 함
+            # Edge(브라우저) 점검은 정답을 모두 찾고 오탐이 없어야 함
             $edge = & $exe score smoke_audit_edge\result.json test --base http://127.0.0.1:8765 --json | ConvertFrom-Json
-            if ($edge.tp -ne 21 -or $edge.fp -ne 0) { Write-Error "브라우저 점검 성능 이상: tp=$($edge.tp) fp=$($edge.fp)"; exit 1 }
+            if ($edge.tp -ne $edge.answers -or $edge.fp -ne 0) { Write-Error "브라우저 점검 성능 이상: tp=$($edge.tp)/$($edge.answers) fp=$($edge.fp)"; exit 1 }
             # 동봉한 Chromium 으로도 동작하는지
             $shell = Get-ChildItem dist\NuriGuard\browser -Recurse -Filter chrome-headless-shell.exe -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($shell) {

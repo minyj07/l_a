@@ -136,6 +136,7 @@ class PageSnapshot:
     error: str = ""
     engine: str = "browser"
     content_hash: str = ""
+    discovered: list[str] = field(default_factory=list)   # 스크립트 링크를 눌러 찾은 이동 주소
 
     @property
     def main(self) -> FrameSnapshot | None:

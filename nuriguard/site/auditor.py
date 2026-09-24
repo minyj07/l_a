@@ -30,7 +30,7 @@ from ..core.registry import PluginRegistry
 from .adscore import AdScorer, AdVerdict
 from .model import CORE_TECHNIQUES, ETC, ElementFinding, PageSnapshot, SiteFinding
 from .result import EXTRA_FILE, RESULT_FILE, assign_ids, dedupe, make_meta, output_dir, write_json, write_results, build_document
-from .urls import compare_key, in_scope, is_crawlable, normalize_link, strip_fragment, urls_from_script
+from .urls import alias_key, compare_key, in_scope, is_crawlable, normalize_link, strip_fragment, urls_from_script
 
 log = logging.getLogger("nuriguard.site")
 
@@ -536,7 +536,7 @@ class _Crawl:
         self.snapshots: list[PageSnapshot] = []
         self.titles: dict[str, str] = {}
         self.seen: set[str] = set()
-        self.hashes: dict[str, str] = {}
+        self.hashes: dict[tuple[str, str], str] = {}
         self.visited = 0
         self.timed_out = False
         self.engine_label = ""
@@ -561,7 +561,8 @@ class _Crawl:
         queue: asyncio.Queue = asyncio.Queue()
         self.seen.add(compare_key(self.entry))
         await queue.put((self.entry, 0, ""))
-        n_workers = max(1, int(self.config.get("audit.concurrency", 0) or 0) or min(6, max(2, (os.cpu_count() or 4))))
+        # 페이지 대기(네트워크) 시간이 대부분이라 코어 수의 2배까지 탭을 열어도 빨라짐 (최대 max_tabs)
+        n_workers = max(1, int(self.config.get("audit.concurrency", 0) or 0) or max(4, 2 * (os.cpu_count() or 2)))
         n_workers = min(n_workers, eng.max_workers)
         t_start = time.monotonic()
         active = [0]
@@ -613,19 +614,13 @@ class _Crawl:
         if snap.url:
             self.seen.add(compare_key(snap.url))
         if snap.frames:
-            # 링크 수집
-            for link in self._links(snap):
-                key = compare_key(link)
-                if key in self.seen:
-                    continue
-                self.seen.add(key)
-                if depth + 1 <= self.max_depth:
-                    queue.put_nowait((link, depth + 1, snap.url))
-            dup = self.hashes.get(snap.content_hash)
+            # 같은 페이지를 다른 주소(목록 상태 쿼리·index 파일)로 다시 연 경우만 중복으로 처리
+            dkey = (alias_key(snap.url), snap.content_hash)
+            dup = self.hashes.get(dkey)
             if dup and dup != snap.url and self.config.get("audit.dedupe_same_content", True):
                 report.duplicate_of = dup
             else:
-                self.hashes[snap.content_hash] = snap.url
+                self.hashes[dkey] = snap.url
                 in_scope_page = in_scope(snap.url, self.entry, self.scope) or depth == 0
                 if in_scope_page:
                     found = self.a.analyze(snap)
@@ -650,6 +645,19 @@ class _Crawl:
                         self.snapshots.append(snap)
             report.frames = len(snap.frames)
             report.elements = sum(len(f.elements) for f in snap.frames)
+            # 링크 수집 (스크립트 링크 클릭 탐색은 분석이 끝난 뒤 실행해 결과에 영향 없음)
+            if not report.duplicate_of:
+                try:
+                    await eng.discover(handle, snap)
+                except Exception:
+                    log.debug("스크립트 링크 탐색 실패: %s", snap.url, exc_info=True)
+            for link in self._links(snap):
+                key = compare_key(link)
+                if key in self.seen:
+                    continue
+                self.seen.add(key)
+                if depth + 1 <= self.max_depth:
+                    queue.put_nowait((link, depth + 1, snap.url))
         eng.detach(snap)
         report.elapsed_ms = int((time.monotonic() - t0) * 1000)
         self.result.pages.append(report)
@@ -661,6 +669,10 @@ class _Crawl:
 
     def _links(self, snap: PageSnapshot) -> list[str]:
         out: list[str] = []
+        for u in getattr(snap, "discovered", []) or []:
+            c = normalize_link(u, snap.url)
+            if c and is_crawlable(c) and in_scope(c, self.entry, self.scope):
+                out.append(c)
         for frame in snap.frames:
             base = frame.url or snap.url
             for link in frame.links:

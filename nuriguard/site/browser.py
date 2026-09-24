@@ -46,6 +46,53 @@ SELECTORS_JS = """(ids) => {
 
 STABLE_JS = """() => document.getElementsByTagName('*').length + ':' + (document.body ? document.body.innerText.length : 0)"""
 
+# 화면 아래쪽에 있어 지연 로딩(loading=lazy)되는 iframe·이미지를 바로 불러오게 함
+EAGER_JS = """() => {
+  let n = 0;
+  for (const e of document.querySelectorAll('iframe[loading], img[loading]')) {
+    if ((e.getAttribute('loading') || '').toLowerCase() === 'lazy') { e.loading = 'eager'; n++; }
+  }
+  return n;
+}"""
+
+# 스크립트로만 이동하는 링크(javascript:fn_view('1024'), onclick) 찾기 - 누르면 안 되는 것은 제외
+_CLICK_BAD = (r"(삭제|탈퇴|로그아웃|log ?out|delete|remove|\bdel\(|추천|신고|좋아요|투표|구매|결제|전송|저장|등록|수정|쓰기|"
+              r"write|submit|print|인쇄|닫기|close|share|공유|스크랩|facebook|twitter|kakao|카카오|네이버|blog|블로그|band|밴드|"
+              r"download|다운로드|첨부|copy|복사|scrap|history\.(back|go)|window\.close|self\.close|확대|축소|zoom|login|로그인|"
+              r"join|회원가입|agree|동의|reset|초기화|mailto|tel:)")
+
+DISCOVER_JS = r"""(opts) => {
+  const bad = new RegExp(opts.bad, 'i');
+  const skip = new Set(opts.skip || []);
+  const out = [];
+  window.__ngClick = [];
+  const cands = document.querySelectorAll('a[href^="javascript:" i], a[href="#"], a[href=""], a:not([href])[onclick], [onclick]');
+  for (const el of cands) {
+    if (out.length >= opts.max) break;
+    const code = ((el.getAttribute('onclick') || '') + ' ' + (el.getAttribute('href') || '')).replace(/\s+/g, ' ').trim();
+    if (!code || code === '#' || skip.has(code)) continue;
+    const text = (el.textContent || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (bad.test(text) || bad.test(code)) continue;
+    if (!/[A-Za-z_$][\w$.]*\s*\(|location|href/.test(code)) continue;
+    skip.add(code);
+    window.__ngClick.push(el);
+    out.push({ k: window.__ngClick.length - 1, code: code.slice(0, 300), text: text });
+  }
+  return out;
+}"""
+
+CLICK_JS = r"""(k) => {
+  const el = (window.__ngClick || [])[k];
+  if (!el) return false;
+  if (!window.__ngOpenPatched) {
+    window.__ngOpened = [];
+    window.open = function (u) { try { window.__ngOpened.push(String(u || '')); } catch (e) {} return null; };
+    window.__ngOpenPatched = true;
+  }
+  try { el.click(); } catch (e) { return false; }
+  return true;
+}"""
+
 BLOCKED_URL_PATTERNS = ["*.woff", "*.woff2", "*.ttf", "*.otf", "*.eot", "*.mp4", "*.webm", "*.mp3", "*.m4a",
                         "*.avi", "*.mov", "*.wmv", "*.flv", "*.ogg", "*.wav"]
 
@@ -132,6 +179,41 @@ def find_browser_candidates(config: Any) -> list[dict[str, str]]:
     return uniq
 
 
+class NetTracker:
+    """탭 1개의 진행 중인 요청 수 (문서·스크립트·XHR 만, 이미지·글꼴·장시간 연결 제외)."""
+
+    IGNORE = {"image", "media", "font", "websocket", "eventsource", "ping", "manifest", "texttrack", "beacon"}
+    LONG_POLL_SEC = 2.5
+
+    def __init__(self, page: Any) -> None:
+        self.pending: dict[Any, float] = {}
+        self.last = time.monotonic()
+        page.on("request", self._start)
+        page.on("requestfinished", self._end)
+        page.on("requestfailed", self._end)
+
+    def _start(self, req: Any) -> None:
+        try:
+            if req.resource_type in self.IGNORE:
+                return
+        except Exception:
+            return
+        self.pending[req] = time.monotonic()
+        self.last = time.monotonic()
+
+    def _end(self, req: Any) -> None:
+        if self.pending.pop(req, None) is not None:
+            self.last = time.monotonic()
+
+    def busy(self) -> bool:
+        now = time.monotonic()
+        # 오래 열린 연결(롱 폴링 등)은 기다리지 않음
+        return any(now - t < self.LONG_POLL_SEC for t in self.pending.values())
+
+    def quiet_for(self) -> float:
+        return time.monotonic() - self.last
+
+
 class BrowserSession:
     """브라우저 1개 + 컨텍스트 1개 (탭 여러 개를 동시에 사용)."""
 
@@ -199,6 +281,7 @@ class BrowserSession:
     async def new_page(self) -> Any:
         page = await self.context.new_page()
         self._our_pages.add(page)
+        page._ng_net = NetTracker(page)  # type: ignore[attr-defined]
         page.on("dialog", lambda d: asyncio.ensure_future(self._dismiss(d)))
         # 페이지가 연 새 창(팝업)은 바로 닫음
         page.on("popup", lambda p: asyncio.ensure_future(self._close_quiet(p)))
@@ -249,15 +332,31 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
     """네트워크가 잠잠해지고 DOM 이 더 이상 바뀌지 않을 때까지 짧게 대기."""
     t0 = time.monotonic()
     try:
+        for fr in page.frames:
+            await fr.evaluate(EAGER_JS)
+    except Exception:
+        pass
+    try:
         await page.wait_for_load_state("load", timeout=max(1000, max_wait_ms))
     except Exception:
         pass
-    remaining = max_wait_ms / 1000 - (time.monotonic() - t0)
-    if remaining > 0.2:
-        try:
-            await page.wait_for_load_state("networkidle", timeout=int(min(remaining, idle_ms / 1000 + 1.5) * 1000))
-        except Exception:
-            pass
+    # 네트워크(문서·스크립트·XHR)가 idle_ms 동안 조용해질 때까지 (AJAX 로 불러오는 댓글 등)
+    tracker = getattr(page, "_ng_net", None)
+    quiet = max(0.05, idle_ms / 1000)
+    deadline = t0 + max_wait_ms / 1000
+    if tracker is not None:
+        while time.monotonic() < deadline:
+            if not tracker.busy() and tracker.quiet_for() >= quiet:
+                break
+            await asyncio.sleep(0.05)
+    else:
+        remaining = deadline - time.monotonic()
+        if remaining > 0.2:
+            try:
+                await page.wait_for_load_state("networkidle", timeout=int(min(remaining, quiet + 1.5) * 1000))
+            except Exception:
+                pass
+    # DOM 이 더 바뀌지 않는지 짧게 확인
     last = None
     for _ in range(4):
         try:
@@ -267,9 +366,9 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
         if cur == last:
             break
         last = cur
-        if time.monotonic() - t0 > max_wait_ms / 1000:
+        if time.monotonic() > deadline:
             break
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(0.08)
 
 
 async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referrer: str = "") -> PageSnapshot:
@@ -296,7 +395,7 @@ async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referr
         if ctype and "html" not in ctype and "xml" not in ctype and "text/plain" not in ctype:
             snap.error = f"페이지가 아님 ({ctype})"
             return snap
-    await settle(page, int(float(config.get("audit.idle_ms", 500))), int(float(config.get("audit.settle_max_sec", 4)) * 1000))
+    await settle(page, int(float(config.get("audit.idle_ms", 200))), int(float(config.get("audit.settle_max_sec", 4)) * 1000))
     snap.url = strip_fragment(page.url or url)
     try:
         snap.title = await page.title()
@@ -452,3 +551,54 @@ def default_viewport() -> list[int]:
 
 def _unused() -> Path:  # pragma: no cover - PyInstaller 가 모듈을 수집하도록
     return Path(".")
+
+
+async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[str]:
+    """스크립트 링크를 눌러 이동하려는 주소만 알아내고 실제 이동·상태 변경 요청은 막음."""
+    if not config.get("audit.click_discovery", True):
+        return []
+    max_clicks = int(config.get("audit.max_clicks_per_page", 30))
+    try:
+        cands = await page.evaluate(DISCOVER_JS, {"bad": _CLICK_BAD, "max": max_clicks, "skip": list(clicked)[:3000]})
+    except Exception:
+        return []
+    if not cands:
+        return []
+    found: list[str] = []
+
+    async def handler(route: Any, request: Any) -> None:
+        try:
+            if request.is_navigation_request():
+                if request.method == "GET":
+                    found.append(request.url)
+                await route.abort()
+            elif request.method != "GET":
+                await route.abort()  # 추천·신고 같은 상태 변경 요청 차단
+            else:
+                await route.continue_()
+        except Exception:
+            pass
+
+    try:
+        await page.route("**/*", handler)
+    except Exception:
+        return []
+    try:
+        for c in cands:
+            clicked.add(c["code"])
+            try:
+                await page.evaluate(CLICK_JS, c["k"])
+            except Exception:
+                pass
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.25)
+        try:
+            found.extend(await page.evaluate("() => window.__ngOpened || []"))
+        except Exception:
+            pass
+    finally:
+        try:
+            await page.unroute("**/*", handler)
+        except Exception:
+            pass
+    return [u for u in found if u and not u.lower().startswith(("javascript:", "about:", "data:"))]

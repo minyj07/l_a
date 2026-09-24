@@ -54,7 +54,7 @@ jobs:
           sleep 3
           python -m nuriguard.cli audit http://127.0.0.1:8765/ --out audit_ci --no-llm
           python -m nuriguard.cli score audit_ci/result.json test --base http://127.0.0.1:8765 | tee audit_ci/score.txt
-          grep -q "정답 검출 21건, 오탐 0건" audit_ci/score.txt
+          grep -q "오탐 0건, 미탐 0건" audit_ci/score.txt
 
       - name: 데모 데이터셋 검증 (OCR 포함)
         run: python -m nuriguard evaluate samples/demo_dataset --no-llm --out-dir eval_ci

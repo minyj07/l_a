@@ -31,6 +31,7 @@ class BrowserEngine:
         self.session = BrowserSession(config)
         self.label = ""
         self.max_workers = int(config.get("audit.max_tabs", 8))
+        self.clicked: set[str] = set()
 
     async def start(self) -> None:
         await self.session.start()
@@ -73,6 +74,12 @@ class BrowserEngine:
             for img in frame.images:
                 if img["i"] in res:
                     img["sel"] = res[img["i"]]
+
+    async def discover(self, handle: Any, snap: PageSnapshot) -> None:
+        """분석이 끝난 뒤 스크립트 링크를 눌러 숨은 이동 주소를 찾음 (결과에 영향 없도록 마지막에 실행)."""
+        from .browser import discover_js_links
+
+        snap.discovered = await discover_js_links(handle, self.config, self.clicked)
 
     def detach(self, snap: PageSnapshot) -> None:
         from .browser import release_frames

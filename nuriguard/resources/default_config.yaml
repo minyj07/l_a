@@ -146,7 +146,7 @@ audit:
   headless: true
   viewport: [1920, 1080]
   user_agent: ""
-  # 동시에 여는 탭 수 (0 = CPU 코어 수에 맞춰 2~6)
+  # 동시에 여는 탭 수 (0 = 자동: CPU 코어 수의 2배, 최소 4, 최대 max_tabs)
   concurrency: 0
   max_tabs: 8
   static_workers: 8
@@ -158,14 +158,18 @@ audit:
   time_budget_sec: 1200
   # 페이지 열기 제한 시간 / 로딩 후 네트워크가 잠잠해질 때까지 기다리는 시간
   nav_timeout_sec: 15
-  idle_ms: 500
+  # 로딩 뒤 네트워크(문서·스크립트·XHR)가 이 시간 동안 조용하면 분석 시작 (AJAX 댓글 대기)
+  idle_ms: 200
   settle_max_sec: 4
   extract_timeout_sec: 20
   max_frames: 40
   max_frame_depth: 5
   max_elements_per_frame: 8000
-  # 주소만 다르고 내용이 같은 페이지는 처음 방문한 주소로만 기록
+  # 같은 페이지를 목록 상태 쿼리(page=, searchWrd= 등)·index 파일만 다른 주소로 다시 열었고 내용도 같으면 처음 주소로만 기록
   dedupe_same_content: true
+  # javascript:fn_view('1024') 처럼 스크립트로만 이동하는 링크를 눌러 이동 주소를 찾음 (실제 이동·POST 요청은 차단)
+  click_discovery: true
+  max_clicks_per_page: 30
   # 판정 기준
   opacity_threshold: 0.1          # 이 값 미만 opacity → 투명 텍스트
   contrast_threshold: 1.15        # 글자색·배경색 명암 대비가 이 값 이하 → 투명 텍스트
@@ -193,19 +197,19 @@ audit:
 # 모드 프리셋: GUI/CLI 에서 모드를 고르면 아래 값이 적용됩니다.
 presets:
   fast:
-    audit: {mode: fast, llm_verify: false, run_deferred: false, settle_max_sec: 2.5, idle_ms: 300}
+    audit: {mode: fast, llm_verify: false, run_deferred: false, settle_max_sec: 2.5, idle_ms: 150}
     scan: {mode: fast, per_target_timeout_sec: 8, early_exit_score: 0.9}
     ocr: {enabled: true, max_images_per_page: 4, gif_frames: 1, max_side: 960}
     llm: {enabled: false}
     network: {cloaking_check: false}
   balanced:
-    audit: {mode: balanced, llm_verify: true, run_deferred: true, settle_max_sec: 4, idle_ms: 500}
+    audit: {mode: balanced, llm_verify: true, run_deferred: true, settle_max_sec: 4, idle_ms: 200}
     scan: {mode: balanced, per_target_timeout_sec: 20, early_exit_score: 0.95}
     ocr: {enabled: true, max_images_per_page: 10, gif_frames: 2, max_side: 1280}
     llm: {enabled: true, gray_zone: [0.15, 0.85]}
     network: {cloaking_check: false}
   thorough:
-    audit: {mode: thorough, llm_verify: true, run_deferred: true, settle_max_sec: 8, idle_ms: 1000, keep_gray_without_llm: true}
+    audit: {mode: thorough, llm_verify: true, run_deferred: true, settle_max_sec: 8, idle_ms: 800, keep_gray_without_llm: true}
     scan: {mode: thorough, per_target_timeout_sec: 60, early_exit_score: 0.99}
     ocr: {enabled: true, max_images_per_page: 30, gif_frames: 3, max_side: 1600}
     llm: {enabled: true, gray_zone: [0.08, 0.95]}
