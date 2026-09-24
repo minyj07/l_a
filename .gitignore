@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+dist/
+installer_output/
+*.spec.bak
+
+# Large model files (downloaded by packaging/download_models.py)
+models/**/*.onnx
+models/**/*.gguf
+models/**/*.bin
+!models/README.md
+
+# Runtime data
+data/
+*.sqlite
+*.log
+eval_runs/

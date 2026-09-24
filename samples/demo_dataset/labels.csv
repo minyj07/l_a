@@ -1,0 +1,18 @@
+path,label,category,note
+pages/pos_hidden_css_links.html,1,gambling,CSS 클래스(화면 밖 배치)로 숨긴 도박 사이트 링크 삽입
+pages/pos_board_post.html,1,gambling,게시판 본문 도박 광고 (보이는 텍스트)
+pages/pos_font_zero.html,1,gambling,font-size:0 으로 숨긴 텍스트
+pages/pos_meta_refresh.html,1,gambling,meta refresh 로 외부 도박 사이트 자동 이동
+pages/pos_comment_links.html,1,gambling,HTML 주석 안의 스팸 문구·주소
+pages/pos_hidden_iframe.html,1,gambling,크기 0 인 숨긴 iframe
+pages/pos_obfuscated.html,1,gambling,난독화 표기 (자모 분리·기호 삽입·전각 문자)
+pages/pos_banner_image.html,1,gambling,"텍스트는 정상, 이미지 배너에만 광고 문구 (OCR 필요)"
+pages/pos_loan_post.html,1,loan,불법 대출 광고 (보이는 텍스트)
+pages/neg_notice.html,0,,일반 채용 공고
+pages/neg_prevention.html,0,,불법도박 예방 교육 안내 (위험 단어 포함 정상)
+pages/neg_festival_food.html,0,,지역 축제 먹거리 소개 (마약김밥 등 음식 이름)
+pages/neg_loan_program.html,0,,합법 정책 대출 지원 공고 (대출 관련 단어 포함)
+pages/neg_menu_hidden.html,0,,"정상적인 숨김 요소(드롭다운 메뉴, 접근성 텍스트, 태그관리자 iframe)와 공공기관 외부 링크"
+pages/neg_banner_image.html,0,,정상 캠페인 배너 이미지
+images/pos_banner.png,1,gambling,배너 이미지 단독 (OCR 필요)
+images/neg_banner.png,0,,정상 배너 이미지 단독
