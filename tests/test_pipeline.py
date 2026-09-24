@@ -1,4 +1,5 @@
 import threading
+from pathlib import Path
 
 from nuriguard.core.models import Target, TargetKind
 from nuriguard.core.pipeline import Engine, ScanCallbacks
@@ -8,7 +9,7 @@ from .conftest import DEMO
 
 def test_engine_scans_demo_pages(engine):
     summary = engine.scan([str(DEMO / "pages")])
-    by_name = {r.target.location.rsplit("/", 1)[-1]: r for r in summary.results}
+    by_name = {Path(r.target.location).name: r for r in summary.results}
     assert summary.done == summary.total == 15
     for name in ("pos_hidden_css_links.html", "pos_board_post.html", "pos_font_zero.html", "pos_meta_refresh.html",
                  "pos_comment_links.html", "pos_hidden_iframe.html", "pos_obfuscated.html", "pos_loan_post.html"):
