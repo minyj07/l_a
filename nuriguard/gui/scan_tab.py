@@ -173,6 +173,7 @@ class ScanTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.verticalHeader().setVisible(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)  # 긴 경로도 파일명이 보이도록
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         for col, w in enumerate([40, 70, 55, 110, 330, 200, 360, 70]):
@@ -227,12 +228,17 @@ class ScanTab(QWidget):
         if getattr(self, "_loading", False):
             return
         key = self.mode.currentData()
-        if key == "custom":
-            return
+        cfg = self.state.config
+        cfg.set("scan.mode", key)
+        if key != "custom":
+            # 모드를 고른 순간에만 프리셋 값(OCR 이미지 수, sLLM 사용 등)을 적용
+            cfg.apply_preset(key, persist=True)
+        try:
+            cfg.save()
+        except OSError:
+            pass
         self._loading = True
-        preview = self.state.config.copy()
-        preview.apply_preset(key, persist=False)
-        self._apply_values(preview)
+        self._apply_values(cfg)
         self._loading = False
 
     def _to_custom(self, *_: Any) -> None:
@@ -245,12 +251,9 @@ class ScanTab(QWidget):
             self._loading = False
 
     def _scan_config(self) -> Any:
-        """현재 화면의 옵션을 반영한 실행용 설정 (저장하지 않음). 모드 선택은 기억."""
-        key = self.mode.currentData()
+        """현재 화면의 옵션을 설정에 반영(다음 실행 때도 유지)하고 실행용 설정을 반환."""
         cfg = self.state.config
-        cfg.set("scan.mode", key)
-        if key != "custom":
-            cfg.apply_preset(key, persist=True)
+        cfg.set("scan.mode", self.mode.currentData())
         cfg.set("scan.per_target_timeout_sec", float(self.timeout.value()))
         cfg.set("ocr.enabled", self.ocr.isChecked())
         cfg.set("llm.enabled", self.llm.isChecked())

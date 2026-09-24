@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from typing import Any, ClassVar
+from typing import Any
 
 from ..core.cache import make_key
 from ..core.detector import Enricher, PluginUnavailable

@@ -72,7 +72,8 @@ def _load_config(args: argparse.Namespace) -> Any:
     if getattr(args, "cloaking", False):
         put("network.cloaking_check", True)
     if getattr(args, "model", None):
-        put("llm.model_path", args.model)
+        put("llm.model_path", str(Path(args.model).resolve()))
+        put("llm.enabled", True)
     if rt:
         cfg = cfg.copy(rt)
     return cfg
@@ -340,6 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("diagnose", help="실행 환경 진단 및 속도 측정")
     d.add_argument("--bench", action="store_true", help="OCR/sLLM 속도 측정")
     d.add_argument("--no-llm", action="store_true")
+    d.add_argument("--model", help="속도 측정에 사용할 GGUF 모델 경로")
     d.add_argument("--config")
     d.set_defaults(func=cmd_diagnose)
 

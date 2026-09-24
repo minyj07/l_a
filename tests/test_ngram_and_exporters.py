@@ -1,7 +1,6 @@
 import csv
 import json
 
-from nuriguard.core.models import Target, TargetKind
 from nuriguard.exporters import export_results
 from nuriguard.ml.ngram_model import NgramLogReg, split_chunks
 from nuriguard.ml.train import train_ngram

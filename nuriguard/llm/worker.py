@@ -17,6 +17,9 @@ class LlamaClassifier:
     """GGUF 모델로 '다음 토큰 확률' 기반 분류를 수행."""
 
     def __init__(self, model_path: str, n_ctx: int = 2048, n_threads: int = 0) -> None:
+        from .._compat import ensure_std_streams
+
+        ensure_std_streams()  # 콘솔 없는 GUI 실행 파일에서도 모델 로드가 실패하지 않도록
         from llama_cpp import Llama  # 무거운 import 는 여기서
 
         threads = n_threads or max(1, (os.cpu_count() or 4) // 2)

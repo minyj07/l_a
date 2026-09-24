@@ -30,7 +30,7 @@ from ..core.models import TargetResult
 from ..core.pipeline import Engine, ScanCallbacks
 from ..core.registry import PluginRegistry
 from .dataset import Dataset
-from .metrics import BinaryMetrics, best_threshold, binary_metrics, fit_logistic, timing_stats
+from .metrics import best_threshold, binary_metrics, fit_logistic, timing_stats
 
 log = logging.getLogger("nuriguard.eval")
 

@@ -42,6 +42,18 @@ ANSWER_GUIDE = (
 )
 
 
+def _similar(a: str, b: str) -> bool:
+    """근거 문장 중복 판단 (글자 bigram 자카드 유사도)."""
+    def grams(t: str) -> set[str]:
+        t = t.replace("…", "").replace(" ", "")
+        return {t[i:i + 2] for i in range(max(1, len(t) - 1))}
+
+    ga, gb = grams(a), grams(b)
+    if not ga or not gb:
+        return False
+    return len(ga & gb) / len(ga | gb) >= 0.5
+
+
 def _clip(text: str, n: int) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -57,15 +69,20 @@ def build_user_prompt(page: PageContent, prelim: AggregateResult | None, detecto
         parts.append(f"[페이지 제목] {title}")
 
     evidence: list[str] = []
+    suspicious_locators: set[str] = set()
     if detector_results:
         findings = []
         for res in detector_results.values():
             findings.extend(getattr(res, "findings", []) or [])
         findings.sort(key=lambda f: -f.score)
-        for f in findings[:6]:
+        for f in findings:
+            if f.locator:
+                suspicious_locators.add(f.locator)
             ev = _clip(f.evidence or f.message, 160)
-            if ev and ev not in evidence:
+            if ev and not any(_similar(ev, e) for e in evidence):
                 evidence.append(ev)
+            if len(evidence) >= 5:
+                break
     if evidence:
         parts.append("[의심 구간]\n" + "\n".join(f"- {e}" for e in evidence))
 
@@ -78,7 +95,10 @@ def build_user_prompt(page: PageContent, prelim: AggregateResult | None, detecto
     ]
     remaining = max(200, budget - used)
     for label, source, share in sections:
-        text = page.text([source])
+        segs = list(page.iter_segments([source]))
+        # 탐지 근거가 나온 구간(의심 구간)을 앞에 배치 → 잘려도 핵심이 남도록
+        segs.sort(key=lambda sg: 0 if sg.locator in suspicious_locators else 1)
+        text = " / ".join(sg.text for sg in segs if sg.text.strip())
         if not text.strip():
             continue
         parts.append(f"[{label}] {_clip(text, max(80, int(remaining * share)))}")

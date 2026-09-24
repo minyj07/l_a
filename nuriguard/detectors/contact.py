@@ -10,7 +10,7 @@ import re
 from typing import Any, ClassVar
 
 from ..core.detector import Phase, PluginKind, TextDetector
-from ..core.models import SOURCE_LABELS, DetectorResult, Finding, PageContent, SegmentSource
+from ..core.models import SOURCE_LABELS, DetectorResult, Finding, PageContent
 from ..core.textnorm import compose_jamo, make_snippet, normalize
 
 PATTERNS: list[tuple[str, str, float, re.Pattern[str]]] = [

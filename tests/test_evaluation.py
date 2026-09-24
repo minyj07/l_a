@@ -1,6 +1,4 @@
-import json
 
-import pytest
 
 from nuriguard.evaluation.dataset import load_dataset, parse_label
 from nuriguard.evaluation.evaluator import EvalReport, Evaluator, apply_tuning

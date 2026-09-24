@@ -9,7 +9,7 @@ CPU 만으로 시간 안에 처리하기 위해
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any
 
 from ..core.cache import make_key
 from ..core.categories import category_label

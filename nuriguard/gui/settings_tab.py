@@ -237,7 +237,21 @@ class SettingsTab(QWidget):
                 v = w.text().strip()
             if cfg.get(path) != v:
                 cfg.set(path, v)
-        cfg.set("scan.mode", "custom" if cfg.get("scan.mode") not in ("fast", "balanced", "thorough") else cfg.get("scan.mode"))
+        # 선택된 모드의 프리셋 값과 달라졌으면 '사용자 지정' 모드로 전환 (다음 탐지 때 덮어쓰지 않도록)
+        mode = cfg.get("scan.mode", "custom")
+        if mode in cfg.preset_names():
+            flat: list[tuple[str, Any]] = []
+
+            def walk(prefix: str, node: Any) -> None:
+                if isinstance(node, dict):
+                    for k, val in node.items():
+                        walk(f"{prefix}.{k}" if prefix else k, val)
+                else:
+                    flat.append((prefix, node))
+
+            walk("", cfg.preset(mode))
+            if any(path != "scan.mode" and cfg.get(path) != val for path, val in flat):
+                cfg.set("scan.mode", "custom")
 
     def save(self) -> None:
         if self.state.busy:

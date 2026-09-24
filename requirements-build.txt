@@ -1,0 +1,7 @@
+# Windows 설치본 빌드용 (packaging/build_windows.ps1, GitHub Actions)
+-r requirements.txt
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib>=2025.1
+markdown>=3.5
+pytest>=8
+gguf>=0.10

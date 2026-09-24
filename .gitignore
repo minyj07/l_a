@@ -25,3 +25,9 @@ data/
 *.sqlite
 *.log
 eval_runs/
+.venv-build/
+smoke_eval/
+smoke_scan.xlsx
+tiny_test.gguf
+training/out/
+training/*.jsonl

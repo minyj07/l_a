@@ -15,7 +15,6 @@ import os
 import queue
 import threading
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable
 
 from .. import app_paths
