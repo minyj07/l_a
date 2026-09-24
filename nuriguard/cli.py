@@ -2,6 +2,10 @@
 
 예시::
 
+    nuriguard-cli audit https://www.example.go.kr/            # 사이트 점검 → result.json / result_extra.json
+    nuriguard-cli audit https://www.example.go.kr/ --answers 정답.json   # 점검 + 채점
+    nuriguard-cli score result.json 정답.json                 # 결과 파일 채점
+    nuriguard-cli testsite --port 8765                         # 검증용 테스트 사이트 실행
     nuriguard-cli scan https://www.example.go.kr/board/list --crawl --depth 1 --out 결과.xlsx
     nuriguard-cli scan 저장폴더\\ urls.txt --mode fast --out result.csv
     nuriguard-cli evaluate 검증데이터셋폴더 --set-baseline
@@ -294,11 +298,164 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _audit_config(args: argparse.Namespace) -> Any:
+    from .config import Config
+
+    cfg = Config.load(args.config) if getattr(args, "config", None) else Config.load()
+    if getattr(args, "mode", None):
+        cfg.apply_preset(args.mode, persist=False)
+    rt: dict[str, Any] = {"audit": {}}
+    a = rt["audit"]
+    if args.engine:
+        a["engine"] = args.engine
+    if args.budget is not None:
+        a["time_budget_sec"] = args.budget
+    if args.max_pages is not None:
+        a["max_pages"] = args.max_pages
+    if args.concurrency is not None:
+        a["concurrency"] = args.concurrency
+    if args.scope:
+        a["scope"] = args.scope
+    if args.browser:
+        a["browser_path"] = args.browser
+    if args.channel:
+        a["browser_channel"] = args.channel
+    if args.no_extra:
+        a["write_extra"] = False
+        a["run_deferred"] = False
+    if args.no_deferred:
+        a["run_deferred"] = False
+    if args.no_llm:
+        a["llm_verify"] = False
+    if args.show_browser:
+        a["headless"] = False
+    return cfg.copy(rt)
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    from .site.auditor import AuditCallbacks, run_audit
+
+    cfg = _audit_config(args)
+    quiet = args.quiet
+    t0 = time.monotonic()
+
+    def on_page(rep: Any) -> None:
+        if quiet:
+            return
+        tag = "중복" if rep.duplicate_of else ("오류" if rep.error else f"{rep.findings}건")
+        print(f"  [{time.monotonic() - t0:6.1f}s] {tag:>5} {rep.url}" + (f"  ({rep.error})" if rep.error else ""), flush=True)
+
+    def on_status(msg: str) -> None:
+        if not quiet:
+            print(msg, flush=True)
+
+    cancel = threading.Event()
+    out_dir = Path(args.out).resolve() if args.out else None
+    try:
+        res = run_audit(cfg, args.url, out_dir=out_dir, callbacks=AuditCallbacks(on_page=on_page, on_status=on_status),
+                        cancel_event=cancel)
+    except KeyboardInterrupt:
+        cancel.set()
+        return 130
+    summary = res.summary_dict()
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        print()
+        print(f"탐지 완료: {summary['elapsed_sec']}초 · 방문 {summary['pages']}쪽 · 엔진 {summary['engine']}")
+        print(f"검출 {summary['findings']}건 {summary['by_technique']} · 추가 유형 {summary['extra_findings']}건")
+        print(f"result.json      : {res.result_path}")
+        if res.extra_path:
+            print(f"result_extra.json: {res.extra_path}")
+        if res.error:
+            print(f"오류: {res.error}")
+    if args.answers:
+        from .site.scoring import load_answers, score
+
+        answers = load_answers(args.answers, base=args.base or "")
+        rep = score(res.result_path, answers, cfg, resolver="browser")
+        print()
+        print(rep.summary())
+        for fp in rep.false_positives[:30]:
+            print(f"  오탐 {fp['technique']:<11} {fp['url']} | {fp['location']} ({fp['reason']})")
+        for m in rep.misses[:30]:
+            print(f"  미탐 {m['technique']:<11} {m['url']} | {m['location']}")
+    return 0 if res.result_path and not res.error else 1
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    from .config import Config
+    from .site.scoring import load_answers, score
+
+    answers = load_answers(args.answers, base=args.base or "")
+    rep = score(args.result, answers, Config.load(), resolver=args.resolver)
+    if args.json:
+        print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    print(rep.summary())
+    for e in rep.schema_errors[:20]:
+        print(f"  스키마: {e}")
+    for fp in rep.false_positives[:50]:
+        print(f"  오탐 {fp['technique']:<11} {fp['url']} | {fp['location']} ({fp['reason']})")
+    for m in rep.misses[:50]:
+        print(f"  미탐 {m['technique']:<11} {m['url']} | {m['location']}")
+    return 0
+
+
+def cmd_testsite(args: argparse.Namespace) -> int:
+    from .site.testsite import start
+
+    srv, base = start(args.port, args.host)
+    print(f"테스트 사이트: {base}/  (Ctrl+C 로 종료)")
+    print("정답 채점: nuriguard-cli score result.json test --base " + base)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        srv.shutdown()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="nuriguard-cli", description=f"{APP_TITLE} (명령줄)")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("-v", "--verbose", action="store_true", help="상세 로그")
     sub = p.add_subparsers(dest="cmd")
+
+    au = sub.add_parser("audit", help="사이트 점검 (진입 URL → result.json / result_extra.json)")
+    au.add_argument("url", help="점검할 사이트의 진입 URL")
+    au.add_argument("--out", "-o", help="결과 파일 폴더 (기본: 실행 파일 폴더)")
+    au.add_argument("--mode", choices=["fast", "balanced", "thorough"], help="속도/정밀도 모드")
+    au.add_argument("--engine", choices=["auto", "browser", "static"], help="탐색 엔진 (기본 auto)")
+    au.add_argument("--browser", help="브라우저 실행 파일 경로 (기본: 내장 Chromium → Edge → Chrome 자동)")
+    au.add_argument("--channel", choices=["msedge", "chrome", "chromium"], help="설치된 브라우저 종류를 지정 (예: msedge)")
+    au.add_argument("--budget", type=float, help="전체 시간 예산(초, 기본 1200)")
+    au.add_argument("--max-pages", type=int, help="최대 방문 페이지 수")
+    au.add_argument("--concurrency", type=int, help="동시에 여는 탭 수")
+    au.add_argument("--scope", choices=["host", "domain", "prefix"], help="탐색 범위")
+    au.add_argument("--no-extra", action="store_true", help="추가 유형(result_extra.json) 끄기")
+    au.add_argument("--no-deferred", action="store_true", help="탐지 완료 뒤 OCR 등 느린 추가 분석 끄기")
+    au.add_argument("--no-llm", action="store_true", help="애매한 후보 sLLM 재확인 끄기")
+    au.add_argument("--show-browser", action="store_true", help="브라우저 창을 보이게 실행 (문제 확인용)")
+    au.add_argument("--answers", help="정답 파일이 있으면 점검 뒤 바로 채점")
+    au.add_argument("--base", help="정답 파일의 상대 URL 에 붙일 주소")
+    au.add_argument("--json", action="store_true", help="요약을 JSON 으로 출력")
+    au.add_argument("--quiet", "-q", action="store_true")
+    au.add_argument("--config", help="설정 파일(yaml) 경로")
+    au.set_defaults(func=cmd_audit)
+
+    sc = sub.add_parser("score", help="result.json 을 정답셋으로 채점 (적격평가 방식)")
+    sc.add_argument("result", help="result.json 경로")
+    sc.add_argument("answers", help="정답 파일 (JSON items/findings, CSV url,location,technique)")
+    sc.add_argument("--base", help="정답 파일의 상대 URL 에 붙일 주소 (예: http://127.0.0.1:8765)")
+    sc.add_argument("--resolver", choices=["browser", "static", "string"], default="browser",
+                    help="선택자 비교 방법: browser(브라우저로 같은 요소인지 확인) / static(HTML 만으로 확인) / string(문자열 비교)")
+    sc.add_argument("--json", action="store_true")
+    sc.set_defaults(func=cmd_score)
+
+    ts = sub.add_parser("testsite", help="검증용 테스트 사이트 실행 (정답셋 포함)")
+    ts.add_argument("--port", type=int, default=8765)
+    ts.add_argument("--host", default="127.0.0.1")
+    ts.set_defaults(func=cmd_testsite)
 
     s = sub.add_parser("scan", help="URL/파일/폴더 검사")
     s.add_argument("inputs", nargs="*", help="URL, HTML/이미지/텍스트 파일, 폴더, URL 목록(.txt/.csv)")
@@ -353,6 +510,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     _setup_console()
+    from .envfile import load_env
+
+    load_env()
     parser = build_parser()
     args = parser.parse_args(argv)
     logging.basicConfig(

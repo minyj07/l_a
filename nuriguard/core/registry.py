@@ -53,6 +53,8 @@ BUILTIN_MODULES: tuple[str, ...] = (
     "nuriguard.detectors.ngram_classifier",
     "nuriguard.enrichers.ocr",
     "nuriguard.detectors.llm_verifier",
+    "nuriguard.detectors.site_core",
+    "nuriguard.detectors.site_extras",
 )
 
 

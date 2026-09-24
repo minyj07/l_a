@@ -48,6 +48,33 @@ def render_readme() -> None:
     )
 
 
+def bundle_browser() -> None:
+    """(선택) Playwright 용 Chromium headless shell 을 browser/ 에 동봉 - Edge 를 쓸 수 없는 PC 대비.
+
+    NURIGUARD_BUNDLE_BROWSER=0 이면 건너뜁니다. 미리 `python -m playwright install chromium-headless-shell` 필요.
+    """
+    import os
+
+    if os.environ.get("NURIGUARD_BUNDLE_BROWSER", "1") != "1":
+        print("내장 Chromium 동봉 안 함")
+        return
+    roots = [Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])] if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else []
+    if os.environ.get("LOCALAPPDATA"):
+        roots.append(Path(os.environ["LOCALAPPDATA"]) / "ms-playwright")
+    roots.append(Path.home() / ".cache" / "ms-playwright")
+    for base in roots:
+        cands = sorted(base.glob("chromium_headless_shell-*")) if base.is_dir() else []
+        if cands:
+            src = cands[-1]
+            dst = DIST / "browser" / src.name
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+            print(f"내장 Chromium 동봉: {src} → {dst}")
+            return
+    print("내장 Chromium 을 찾지 못해 동봉하지 않습니다 (Windows 기본 Edge 사용)")
+
+
 def main() -> int:
     if not DIST.exists():
         print(f"빌드 결과가 없습니다: {DIST}", file=sys.stderr)
@@ -63,6 +90,13 @@ def main() -> int:
     copy_tree(ROOT / "plugins", plugins)
     copy_tree(ROOT / "samples" / "demo_dataset", DIST / "samples" / "demo_dataset")
     (DIST / "data").mkdir(exist_ok=True)
+    bundle_browser()
+    docs = ROOT / "docs"
+    if docs.is_dir():
+        copy_tree(docs, DIST / "docs", ("*.md", "*.png", "*.html", "*.pdf"))
+    env_example = ROOT / ".env.example"
+    if env_example.exists():
+        shutil.copy2(env_example, DIST / ".env.example")
     render_readme()
     from importlib import util
 

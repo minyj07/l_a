@@ -108,6 +108,8 @@ class Engine:
             cls = entry.cls
             if cls is None:
                 continue
+            if cls.kind == PluginKind.ELEMENT:  # 사이트 점검 전용 (nuriguard.site.auditor 가 사용)
+                continue
             enabled = self.registry.is_enabled(entry.id)
             if self.only is not None:
                 enabled = entry.id in self.only

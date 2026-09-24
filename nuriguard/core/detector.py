@@ -17,6 +17,11 @@
 ``Enricher``  (kind=enricher)
     페이지 정보를 보강하는 단계 (예: 이미지 OCR → 텍스트 추가).
 
+``ElementDetector``  (kind=element)
+    사이트 점검(진입 URL 1개 → 하위 페이지·게시글·댓글·iframe 탐색)에서 요소 단위로
+    은닉·우회 기법을 찾는 탐지기. 결과는 ``result.json``(4종) / ``result_extra.json``(추가 유형)에 기록됩니다.
+    ``detect_page(page, ctx)`` 가 :class:`nuriguard.site.model.ElementFinding` 목록을 반환합니다.
+
 가장 간단한 플러그인 예시::
 
     from nuriguard.sdk import text_detector
@@ -45,6 +50,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from ..site.model import ElementFinding, ElementRec, FrameSnapshot, PageSnapshot
     from .context import DetectionContext, SetupEnv
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,63}$")
@@ -55,6 +61,7 @@ class PluginKind(str, Enum):
     TEXT = "text"
     VERIFIER = "verifier"
     ENRICHER = "enricher"
+    ELEMENT = "element"
 
 
 PLUGIN_KIND_LABELS = {
@@ -62,6 +69,7 @@ PLUGIN_KIND_LABELS = {
     "text": "텍스트 탐지기",
     "verifier": "재검증기",
     "enricher": "보강 단계",
+    "element": "요소 탐지기(사이트 점검)",
 }
 
 
@@ -218,6 +226,32 @@ class Enricher(PluginBase):
 
     def enrich(self, page: PageContent, ctx: "DetectionContext") -> dict[str, Any] | None:
         raise NotImplementedError
+
+
+class ElementDetector(PluginBase):
+    """사이트 점검용 요소 탐지기.
+
+    - ``technique``: 찾는 기법 코드. 적격평가 4종(HOMOGLYPH/JAMO/TRANSPARENT/OFFSCREEN)은
+      result.json 에, ``ETC`` 는 ``extra_name`` 과 함께 result_extra.json 에 기록됩니다.
+    - ``stage``: ``inline`` = 페이지를 방문하면서 실행 (탐지 시간에 포함),
+      ``deferred`` = 모든 페이지 탐색·result.json 작성(탐지 완료) 뒤에 실행 (OCR 처럼 느린 추가 유형용)
+    - ``detect_page(page, ctx)`` 는 ``ElementFinding`` 목록을 반환합니다.
+      ``ctx.ad(text, context)`` 로 문구가 불법광고인지 판정할 수 있습니다.
+    """
+
+    kind: ClassVar[PluginKind] = PluginKind.ELEMENT
+    technique: ClassVar[str] = "ETC"
+    extra_name: ClassVar[str] = ""
+    stage: ClassVar[str] = "inline"
+
+    def detect_page(self, page: "PageSnapshot", ctx: Any) -> "Iterable[ElementFinding]":
+        raise NotImplementedError
+
+    @classmethod
+    def meta(cls) -> dict[str, Any]:
+        m = super().meta()
+        m.update({"technique": cls.technique, "extra_name": cls.extra_name, "stage": cls.stage})
+        return m
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +470,86 @@ def page_detector(
                 "phase": Phase(phase),
                 "cost": cost,
                 "detect": detect,
+            },
+        )
+        return fn
+
+    return deco
+
+
+def element_detector(
+    id: str,
+    name: str = "",
+    *,
+    technique: str = "ETC",
+    extra_name: str = "",
+    context: str | None = "hidden",
+    version: str = "0.1.0",
+    author: str = "",
+    description: str = "",
+    enabled: bool = True,
+    stage: str = "inline",
+    cost: str = "low",
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """텍스트 요소마다 호출되는 ``fn(text, rec) -> bool | float | str | None`` 함수를 요소 탐지기로 등록.
+
+    - 참/0.5 이상/문자열(판단 근거)을 반환하면 그 요소를 검출합니다.
+    - ``context`` 를 지정하면(기본 hidden) 문구가 불법광고로 판정될 때만 검출합니다. None 이면 판정 생략.
+    - ``technique="ETC"`` 이면 ``extra_name`` 이 result_extra.json 의 extra_finding 이 됩니다.
+
+    예::
+
+        @element_detector(id="reversed_text", name="뒤집은 글자", extra_name="REVERSED_TEXT")
+        def detect(text, rec):
+            return text[::-1] if "노지카" in text else None
+    """
+
+    def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
+        def detect_page(self: ElementDetector, page: Any, ctx: Any) -> list[Any]:
+            from ..site.model import ElementFinding
+
+            out = []
+            for frame in page.frames:
+                for rec in frame.text_elements():
+                    text = rec.full_text
+                    try:
+                        res = _call_flexible(fn, text, rec)
+                    except Exception as exc:  # 한 요소 오류로 전체가 멈추지 않도록
+                        ctx.log.debug("%s: %s", self.id, exc)
+                        continue
+                    if res is None or res is False:
+                        continue
+                    if isinstance(res, (int, float)) and not isinstance(res, bool) and float(res) < 0.5:
+                        continue
+                    verdict = ctx.ad(text, context) if context else None
+                    if verdict is not None and not (verdict.is_ad or verdict.gray):
+                        continue
+                    reason = res if isinstance(res, str) else (verdict.reason if verdict else "")
+                    out.append(ElementFinding(
+                        technique=self.technique, extra_name=self.extra_name, evidence=text,
+                        frame=frame.index, element=rec.i, detector=self.id, reason=reason,
+                        confidence=float(res) if isinstance(res, float) else (verdict.score if verdict else 1.0),
+                        category=verdict.category if verdict else None,
+                        terms=verdict.terms if verdict else [],
+                        detail={"gray": bool(verdict and not verdict.is_ad)},
+                    ))
+            return out
+
+        _make_class(
+            ElementDetector,
+            fn,
+            {
+                "id": id,
+                "name": name or id,
+                "version": version,
+                "author": author,
+                "description": description or (fn.__doc__ or "").strip(),
+                "default_enabled": enabled,
+                "technique": technique,
+                "extra_name": extra_name or (id.upper() if technique == "ETC" else ""),
+                "stage": stage,
+                "cost": cost,
+                "detect_page": detect_page,
             },
         )
         return fn

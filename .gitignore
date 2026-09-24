@@ -31,3 +31,8 @@ smoke_scan.xlsx
 tiny_test.gguf
 training/out/
 training/*.jsonl
+
+# 비밀값 / 점검 결과 파일 (개발 모드에서는 저장소 루트에 생성됨)
+.env
+result.json
+result_extra.json

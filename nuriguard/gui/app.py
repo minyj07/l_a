@@ -23,7 +23,7 @@ def _file_logging() -> None:
 
 
 def _selftest(model: str, out: str) -> int:
-    """설치본(콘솔 없는 GUI 실행 파일) 자체 점검: sLLM(별도 프로세스/같은 프로세스)과 OCR 동작 확인.
+    """설치본(콘솔 없는 GUI 실행 파일) 자체 점검: sLLM(별도 프로세스/같은 프로세스), OCR, 점검용 브라우저 동작 확인.
 
     NuriGuard.exe --selftest <모델.gguf> <결과.json>
     """
@@ -57,6 +57,13 @@ def _selftest(model: str, out: str) -> int:
         res["ocr"] = {"ok": True, "info": pool.info}
     except Exception:
         res["ocr"] = {"ok": False, "error": traceback.format_exc()[-1500:]}
+    try:
+        from ..config import Config
+        from ..site.browser import browser_diagnose
+
+        res["browser"] = browser_diagnose(Config())
+    except Exception:
+        res["browser"] = {"ok": False, "error": traceback.format_exc()[-1500:]}
     ok = all(v.get("ok") for k, v in res.items() if isinstance(v, dict)) and "llm_error" not in res
     res["ok"] = ok
     Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -74,9 +81,11 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from .. import APP_NAME, app_paths
+    from ..envfile import load_env
     from .main_window import MainWindow
 
     _file_logging()
+    load_env()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")

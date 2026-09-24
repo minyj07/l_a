@@ -19,7 +19,7 @@ from typing import Any, Iterable, Sequence
 import yaml
 
 from .. import app_paths
-from .textnorm import CompactText, compact, compose_jamo, deleet, make_snippet, normalize
+from .textnorm import CompactText, compact, compose_jamo, deleet, make_snippet, normalize, normalize_basic
 
 log = logging.getLogger("nuriguard.keywords")
 
@@ -250,7 +250,7 @@ class KeywordMatcher:
     # ------------------------------------------------------------------
     # 검색
     # ------------------------------------------------------------------
-    def find_occurrences(self, norm: str, comp: CompactText) -> list[Occurrence]:
+    def find_occurrences(self, norm: str, comp: CompactText, leet: bool = True) -> list[Occurrence]:
         occs: list[Occurrence] = []
         ctext = comp.text
         # 1) 압축 텍스트 검색 (3글자 이상)
@@ -283,7 +283,7 @@ class KeywordMatcher:
                 for ent in self._latin_map.get(term, []):
                     occs.append(Occurrence(ent, m.start(1), m.end(1)))
             # leet 변형 (c4sino 등) - 5자 이상 영문 키워드만
-            if self._latin_long:
+            if leet and self._latin_long:
                 dl = deleet(ctext)
                 if dl != ctext:
                     for key, entries in self._latin_long:
@@ -519,6 +519,22 @@ class KeywordMatcher:
                 if occ.entry.benign and occ.entry.weight >= 0.2:
                     title_benign[occ.entry.term] = occ.entry.weight * 0.5
         return self.analyze_texts(items, source_weights, extra_benign=title_benign)
+
+    def match_terms(self, text: str, mode: str = "full") -> set[str]:
+        """정규화 방식별로 찾은 (정상 맥락 표현 제외) 키워드·패턴 이름.
+
+        mode: full(전체 정규화) / no_jamo(자모 조합 안 함) / basic(전각·동형·leet 치환 안 함)
+        """
+        if mode == "no_jamo":
+            n = normalize(text)
+        elif mode == "basic":
+            n = compose_jamo(normalize_basic(text))
+        else:
+            n = compose_jamo(normalize(text))
+        if not n:
+            return set()
+        occs = self.find_occurrences(n, compact(n), leet=(mode != "basic"))
+        return {o.entry.term for o in occs if not o.entry.benign}
 
     def quick_score(self, text: str) -> tuple[float, str | None]:
         a = self.analyze_text(text)

@@ -32,6 +32,20 @@ from .workers import Worker, start_worker
 
 # (섹션, [(설정 경로, 라벨, 종류, 옵션)])
 FIELDS: list[tuple[str, list[tuple[str, str, str, dict[str, Any]]]]] = [
+    ("사이트 점검 (result.json)", [
+        ("audit.engine", "탐색 엔진 (auto=브라우저→정적)", "choice", {"options": ["auto", "browser", "static"]}),
+        ("audit.browser_channel", "브라우저 (auto=내장 Chromium→Edge→Chrome)", "choice", {"options": ["auto", "msedge", "chrome", "chromium"]}),
+        ("audit.browser_path", "브라우저 실행 파일 직접 지정", "path", {"filter": "실행 파일 (*.exe);;모든 파일 (*)"}),
+        ("audit.concurrency", "동시에 여는 탭 수 (0=자동)", "int", {"min": 0, "max": 16}),
+        ("audit.time_budget_sec", "전체 시간 예산(초, 평가 상한 1800)", "float", {"min": 30, "max": 86400}),
+        ("audit.max_pages", "최대 방문 페이지 수", "int", {"min": 1, "max": 100000}),
+        ("audit.scope", "탐색 범위", "choice", {"options": ["host", "domain", "prefix"]}),
+        ("audit.output_dir", "결과 파일 폴더 (비우면 실행 파일 폴더)", "dir", {}),
+        ("audit.topic", "meta.topic 값", "str", {}),
+        ("audit.llm_verify", "애매한 후보 sLLM 재확인", "bool", {}),
+        ("audit.run_deferred", "탐지 완료 뒤 이미지 OCR 등 추가 분석", "bool", {}),
+        ("audit.write_extra", "추가 유형 결과(result_extra.json) 작성", "bool", {}),
+    ]),
     ("일반·성능", [
         ("app.max_workers", "동시 처리 수 (0=자동)", "int", {"min": 0, "max": 32}),
         ("scan.per_target_timeout_sec", "대상당 제한시간(초)", "float", {"min": 1, "max": 3600}),
@@ -168,18 +182,26 @@ class SettingsTab(QWidget):
                 s.setDecimals(2)
                 hl.addWidget(s)
             return (holder, a, b)
-        if kind == "path":
+        if kind in ("path", "dir"):
             holder = QWidget()
             hl = QHBoxLayout(holder)
             hl.setContentsMargins(0, 0, 0, 0)
             edit = QLineEdit()
             btn = QPushButton("찾기")
             flt = opt.get("filter", "모든 파일 (*)")
-            btn.clicked.connect(lambda: self._browse(edit, flt))
+            if kind == "dir":
+                btn.clicked.connect(lambda: self._browse_dir(edit))
+            else:
+                btn.clicked.connect(lambda: self._browse(edit, flt))
             hl.addWidget(edit, 1)
             hl.addWidget(btn)
             return (holder, edit)
         return QLineEdit()
+
+    def _browse_dir(self, edit: QLineEdit) -> None:
+        d = QFileDialog.getExistingDirectory(self, "폴더 선택", edit.text() or str(app_paths.app_dir()))
+        if d:
+            edit.setText(d)
 
     def _browse(self, edit: QLineEdit, flt: str) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "파일 선택", str(app_paths.models_dir()), flt)
@@ -212,7 +234,7 @@ class SettingsTab(QWidget):
                 lo, hi = (v or [0.15, 0.85])[:2]
                 w[1].setValue(float(lo))
                 w[2].setValue(float(hi))
-            elif kind == "path":
+            elif kind in ("path", "dir"):
                 w[1].setText(str(v or ""))
             else:
                 w.setText(str(v or ""))
@@ -231,7 +253,7 @@ class SettingsTab(QWidget):
             elif kind == "pair":
                 lo, hi = float(w[1].value()), float(w[2].value())
                 v = [min(lo, hi), max(lo, hi)]
-            elif kind == "path":
+            elif kind in ("path", "dir"):
                 v = w[1].text().strip()
             else:
                 v = w.text().strip()

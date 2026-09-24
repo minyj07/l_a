@@ -1,0 +1,167 @@
+"""사이트 점검용 URL 규칙.
+
+모집요강(붙임4 평가 참고사항)의 URL 비교 규칙을 그대로 구현합니다.
+
+- 끝의 ``/`` 유무, ``http``/``https`` 차이, ``#`` 이하는 비교하지 않음
+- ``?`` 뒤 쿼리 값이 다르면 다른 페이지, 쿼리 항목 순서만 다르면 같은 페이지
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
+
+# 페이지가 아닌 파일 (탐색하지 않음)
+SKIP_EXTENSIONS = {
+    "pdf", "hwp", "hwpx", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf",
+    "zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz", "egg", "alz",
+    "exe", "msi", "apk", "ipa", "dmg", "iso", "bin", "dll", "jar",
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "heic", "avif",
+    "mp3", "mp4", "m4a", "m4v", "avi", "mov", "wmv", "mkv", "webm", "wav", "ogg", "flac", "flv", "swf",
+    "css", "js", "mjs", "map", "json", "xml", "rss", "atom", "csv", "txt",
+    "woff", "woff2", "ttf", "eot", "otf",
+}
+
+# 상태를 바꿀 수 있는 주소 (방문하지 않음)
+DANGEROUS_RE = re.compile(
+    r"(log-?out|log_out|sign-?out|sign_out|/delete|delete[_.=/]|[?&](mode|act|action|cmd)=(del|delete|remove|drop)"
+    r"|/remove|remove[_.=/]|/destroy|withdraw|/unsubscribe|truncate|/drop[_/]|reset_?password"
+    r"|삭제|로그아웃|탈퇴)",
+    re.I,
+)
+
+_JS_URL_RES = [
+    re.compile(r"""(?:location(?:\.href)?|window\.location(?:\.href)?|document\.location(?:\.href)?)\s*=\s*['"]([^'"]+)['"]"""),
+    re.compile(r"""location\.(?:replace|assign)\(\s*['"]([^'"]+)['"]"""),
+    re.compile(r"""window\.open\(\s*['"]([^'"]+)['"]"""),
+    re.compile(r"""['"]((?:https?:)?/[^'"\s]*?\.(?:html?|php|jsp|asp|aspx|do)(?:\?[^'"\s]*)?)['"]"""),
+    re.compile(r"""['"]((?:https?:)?/[^'"\s]+\?[^'"\s]*=[^'"\s]*)['"]"""),
+]
+
+
+def strip_fragment(url: str) -> str:
+    parts = urlsplit(url.strip())
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+
+
+def _host_port(parts) -> str:
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port and not ((parts.scheme == "http" and port == 80) or (parts.scheme == "https" and port == 443)):
+        return f"{host}:{port}"
+    return host
+
+
+def compare_key(url: str) -> str:
+    """두 URL 이 '같은 페이지'인지 비교하기 위한 키 (모집요강 규칙)."""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    host = _host_port(parts)
+    path = unquote(parts.path or "")
+    path = re.sub(r"/+$", "", path)
+    path = quote(path, safe="/:@!$&'()*+,;=-._~")
+    pairs = sorted(parse_qsl(parts.query, keep_blank_values=True))
+    query = urlencode(pairs, doseq=True)
+    return host + path + ("?" + query if query else "")
+
+
+def same_page(a: str, b: str) -> bool:
+    return compare_key(a) == compare_key(b)
+
+
+def host_of(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def site_key(url: str) -> str:
+    """같은 사이트 판단용 (호스트+포트, 스킴 무시)."""
+    try:
+        return _host_port(urlsplit(url))
+    except ValueError:
+        return ""
+
+
+def _registrable(host: str) -> str:
+    try:
+        from ..core.domains import registrable_domain
+
+        return registrable_domain(host)
+    except Exception:  # pragma: no cover
+        parts = host.split(".")
+        return ".".join(parts[-2:])
+
+
+def in_scope(url: str, entry_url: str, scope: str = "host") -> bool:
+    """탐색 범위: host(같은 호스트·포트), domain(같은 등록 도메인), prefix(진입 경로 하위)."""
+    if not url.lower().startswith(("http://", "https://")):
+        return False
+    if scope == "domain":
+        return _registrable(host_of(url)) == _registrable(host_of(entry_url))
+    if site_key(url) != site_key(entry_url):
+        return False
+    if scope == "prefix":
+        base = urlsplit(entry_url).path or "/"
+        base = base if base.endswith("/") else base.rsplit("/", 1)[0] + "/"
+        return (urlsplit(url).path or "/").startswith(base)
+    return True
+
+
+def extension_of(url: str) -> str:
+    path = urlsplit(url).path
+    last = path.rsplit("/", 1)[-1]
+    if "." not in last:
+        return ""
+    return last.rsplit(".", 1)[-1].lower()
+
+
+def is_crawlable(url: str) -> bool:
+    low = url.lower()
+    if not low.startswith(("http://", "https://")):
+        return False
+    if extension_of(url) in SKIP_EXTENSIONS:
+        return False
+    if DANGEROUS_RE.search(unquote(url)):
+        return False
+    return True
+
+
+def urls_from_script(code: str, base: str) -> list[str]:
+    """onclick / data-href 등에 들어 있는 이동 주소 추출."""
+    out: list[str] = []
+    if not code:
+        return out
+    for rx in _JS_URL_RES:
+        for m in rx.finditer(code):
+            raw = m.group(1).strip()
+            if not raw or raw.startswith(("javascript:", "#", "mailto:", "tel:")):
+                continue
+            try:
+                out.append(urljoin(base, raw))
+            except ValueError:
+                continue
+    # data-href="..." 처럼 주소만 들어 있는 경우
+    stripped = code.strip()
+    if stripped.startswith(("/", "http://", "https://", "./", "../")) and " " not in stripped:
+        out.append(urljoin(base, stripped))
+    return out
+
+
+def normalize_link(href: str, base: str) -> str:
+    """링크를 절대 주소로 바꾸고 # 이하 제거."""
+    if not href:
+        return ""
+    href = href.strip()
+    if href.lower().startswith(("javascript:", "mailto:", "tel:", "data:", "about:", "blob:")):
+        return ""
+    try:
+        absu = urljoin(base, href)
+    except ValueError:
+        return ""
+    return strip_fragment(absu)

@@ -276,10 +276,14 @@ def create_backend(config: Any) -> tuple[LlmBackend | None, str]:
     if kind == "none":
         return None, "sLLM 백엔드가 'none' 입니다."
     if kind == "openai":
-        return OpenAICompatBackend(
-            str(config.get("llm.openai_base_url", "")), str(config.get("llm.openai_model", "")),
-            str(config.get("llm.openai_api_key", "")),
-        ), ""
+        import os
+
+        # 키·주소·모델은 .env(환경변수)가 우선 (소스·설정 파일에 키를 넣지 않도록)
+        key_env = str(config.get("llm.openai_api_key_env", "NURIGUARD_LLM_API_KEY") or "NURIGUARD_LLM_API_KEY")
+        api_key = os.environ.get(key_env, "") or os.environ.get("OPENAI_API_KEY", "")
+        base_url = os.environ.get("NURIGUARD_LLM_BASE_URL", "") or str(config.get("llm.openai_base_url", ""))
+        model = os.environ.get("NURIGUARD_LLM_MODEL", "") or str(config.get("llm.openai_model", ""))
+        return OpenAICompatBackend(base_url, model, api_key), ""
     model = find_model(config)
     if model is None:
         return None, "GGUF 모델 파일이 없습니다 (models/llm 폴더에 .gguf 파일을 넣으세요)."

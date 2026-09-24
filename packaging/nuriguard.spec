@@ -20,6 +20,15 @@ hiddenimports += collect_submodules(
     filter=lambda n: not any(x in n for x in ("pytorch", "paddle", "openvino", "mnn", "tensorrt")),
 )
 
+# 사이트 점검 브라우저 제어 (Playwright 드라이버: node + 패키지). 브라우저 자체는 Windows 기본 Edge 사용
+try:
+    import playwright  # noqa: F401
+
+    datas += collect_data_files("playwright", includes=["driver/**"])
+    hiddenimports += collect_submodules("playwright", filter=lambda n: "._impl.__pyinstaller" not in n)
+except ImportError:
+    print("경고: playwright 가 없어 사이트 점검은 정적 분석 엔진으로만 동작합니다.")
+
 # sLLM (llama-cpp-python) - 설치되어 있으면 포함
 try:
     import llama_cpp  # noqa: F401

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_TITLE, __version__, app_paths
+from .audit_tab import AuditTab
 from .detectors_tab import DetectorsTab, open_path
 from .eval_tab import EvalTab
 from .scan_tab import ScanTab
@@ -60,12 +61,14 @@ class MainWindow(QMainWindow):
         self.state = AppState()
 
         self.tabs = QTabWidget()
+        self.audit_tab = AuditTab(self.state)
         self.scan_tab = ScanTab(self.state)
         self.detectors_tab = DetectorsTab(self.state)
         self.eval_tab = EvalTab(self.state)
         self.settings_tab = SettingsTab(self.state)
         self.log_tab = LogTab()
-        self.tabs.addTab(self.scan_tab, "탐지")
+        self.tabs.addTab(self.audit_tab, "사이트 점검")
+        self.tabs.addTab(self.scan_tab, "페이지·파일 검사")
         self.tabs.addTab(self.detectors_tab, "탐지기 관리")
         self.tabs.addTab(self.eval_tab, "검증")
         self.tabs.addTab(self.settings_tab, "설정")
@@ -126,7 +129,8 @@ class MainWindow(QMainWindow):
             "정보",
             f"<b>{APP_TITLE}</b><br>버전 {__version__}<br><br>"
             "공공 웹사이트 불법광고(도박·음란·불법대출·마약·불법의약품·위조/사기) 탐지 도구<br>"
-            "HTML 숨김 분석 · 키워드 사전 · 링크/스크립트 분석 · 이미지 OCR · sLLM 재검증 (CPU 전용)<br><br>"
+            "사이트 점검: 진입 URL → 하위 페이지·게시글·댓글·iframe 탐색 → 닮은꼴 글자·자모 분해·투명 텍스트·화면 밖 은닉 (result.json)<br>"
+            "실제 브라우저(Edge) 계산 스타일 분석 · 키워드 사전 · 이미지 OCR · sLLM 재확인 (CPU 전용)<br><br>"
             f"프로그램 폴더: {app_paths.app_dir()}<br>데이터 폴더: {app_paths.data_dir()}",
         )
 
@@ -135,10 +139,13 @@ class MainWindow(QMainWindow):
             if QMessageBox.question(self, "종료", "작업이 실행 중입니다. 종료할까요?") != QMessageBox.Yes:
                 event.ignore()
                 return
+            if self.audit_tab.worker:
+                self.audit_tab.worker.cancel()
             if self.scan_tab.worker:
                 self.scan_tab.worker.cancel()
             if self.eval_tab.worker:
                 self.eval_tab.worker.cancel()
         logging.getLogger().removeHandler(self.handler)
+        self.audit_tab._stop_test_site()
         self.state.shutdown()
         event.accept()

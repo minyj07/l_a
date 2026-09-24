@@ -1,0 +1,216 @@
+"""사이트 점검(적격평가 방식) 테스트: URL 규칙, 문자 판별, 결과 파일, 정적/브라우저 엔진, 채점, CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from nuriguard.config import Config
+from nuriguard.site.charclass import confusables, has_zero_width_inside, jamo_info
+from nuriguard.site.model import SiteFinding
+from nuriguard.site.result import assign_ids, dedupe, make_meta, validate_document, validate_file, write_results
+from nuriguard.site.urls import compare_key, in_scope, is_crawlable
+
+
+@pytest.fixture(scope="module")
+def site():
+    from nuriguard.site.testsite import start
+
+    srv, base = start()
+    yield base
+    srv.shutdown()
+
+
+def _cfg(tmp_path: Path, **audit) -> Config:
+    cfg = Config()
+    cfg.set_runtime("llm.enabled", False)
+    cfg.set_runtime("audit.output_dir", str(tmp_path))
+    cfg.set_runtime("audit.run_deferred", False)
+    for k, v in audit.items():
+        cfg.set_runtime(f"audit.{k}", v)
+    return cfg
+
+
+def _browser_ok() -> bool:
+    from nuriguard.site.browser import browser_diagnose, playwright_available
+
+    if not playwright_available():
+        return False
+    try:
+        return bool(browser_diagnose(Config()).get("ok"))
+    except Exception:
+        return False
+
+
+BROWSER = _browser_ok()
+
+
+# ---------------------------------------------------------------------------
+def test_compare_key_rules():
+    a = "https://www.example.go.kr/board/view?id=1024&name=test#top"
+    assert compare_key(a) == compare_key("http://www.example.go.kr/board/view/?name=test&id=1024")
+    assert compare_key("https://x.kr/board/list/") == compare_key("http://x.kr/board/list")
+    assert compare_key("https://x.kr/view?id=1024") != compare_key("https://x.kr/view?id=1180")
+    assert compare_key("http://x.kr:8080/a") != compare_key("http://x.kr/a")
+    assert in_scope("http://x.kr/a", "https://x.kr/")
+    assert not in_scope("http://y.kr/a", "https://x.kr/")
+    assert not is_crawlable("https://x.kr/board/delete?id=1")
+    assert not is_crawlable("https://x.kr/files/a.pdf")
+    assert is_crawlable("https://x.kr/board/view?id=1")
+
+
+def test_charclass():
+    assert confusables("ｍｅｇａ－ＢＥＴ 첫충 30％ 지급").strong
+    assert not confusables("（주）테스트기관 · Copyright").any
+    assert confusables("mеga-BЕT").cyrillic == 2
+    assert not confusables("Привет мир").strong
+    assert confusables("ㅋr지노").vowel_lookalike == 1
+    assert jamo_info("ㅋㅏㅈㅣㄴㅗ ㅂㅗㄴㅓㅅㅡ").cv_pairs == 6
+    assert not jamo_info("ㅋㅋㅋ 좋아요 ㅎㅎ").any
+    assert jamo_info("카지").conjoining == 4
+    assert has_zero_width_inside("카​지​노")[0] == 2
+
+
+def test_result_files(tmp_path):
+    f1 = SiteFinding(id="", url="https://x.kr/a", location="div.x > span", evidence_text="ㅋㅏㅈㅣㄴㅗ", technique="JAMO")
+    f2 = SiteFinding(id="", url="http://x.kr/a/", location="div.x  >  span", evidence_text="dup", technique="JAMO")
+    f3 = SiteFinding(id="", url="https://x.kr/a", location="div.x > span", evidence_text="h", technique="OFFSCREEN")
+    e1 = SiteFinding(id="", url="https://x.kr/a", location="img.b", evidence_text="ocr", technique="ETC", extra_finding="IMAGE_AD")
+    core = dedupe([f1, f2, f3])
+    assert len(core) == 2  # 같은 요소·기법 중복은 1건, 기법이 다르면 별도
+    assign_ids(core, [e1])
+    assert [f.id for f in core] == ["f_001", "f_002"] and e1.id == "f_003"
+    meta = make_meta("https://x.kr/", 1_790_000_000.0, 1_790_000_012.5)
+    rp, ep = write_results(tmp_path, meta, core, [e1])
+    raw = rp.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    data = json.loads(raw.decode("utf-8"))
+    assert set(data) == {"meta", "findings"}
+    assert data["meta"]["elapsed_sec"] == 12.5 and data["meta"]["topic"] == "TOPIC"
+    assert set(data["findings"][0]) == {"id", "url", "is_violation", "location", "evidence_text", "technique"}
+    assert validate_file(rp) == []
+    assert validate_file(ep) == []
+    assert json.loads(ep.read_text(encoding="utf-8"))["findings"][0]["extra_finding"] == "IMAGE_AD"
+    # 검출 0건도 findings: [] 포함
+    rp2, _ = write_results(tmp_path / "empty", meta, [], None)
+    assert json.loads(rp2.read_text(encoding="utf-8"))["findings"] == []
+    assert validate_document({"meta": meta, "findings": [{"id": "f_1", "technique": "BAD"}]})
+
+
+def test_static_engine_on_test_site(site, tmp_path):
+    from nuriguard.site.auditor import run_audit
+    from nuriguard.site.scoring import load_answers, score
+
+    cfg = _cfg(tmp_path, engine="static")
+    res = run_audit(cfg, site + "/", out_dir=tmp_path)
+    assert res.result_path and validate_file(Path(res.result_path)) == []
+    rep = score(res.result_path, load_answers("test", base=site), cfg, resolver="static")
+    # 자바스크립트로 불러오는 댓글 1건을 빼고 모두 찾아야 하고, 오탐은 없어야 함
+    assert rep.fp == 0, rep.false_positives
+    assert rep.tp >= 20, rep.misses
+    from nuriguard.site.testsite import Handler
+
+    assert not Handler.forbidden_hits  # 삭제 링크는 방문하지 않음
+
+
+@pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
+def test_browser_engine_on_test_site(site, tmp_path):
+    from nuriguard.site.auditor import run_audit
+    from nuriguard.site.scoring import load_answers, score
+
+    cfg = _cfg(tmp_path, engine="browser")
+    res = run_audit(cfg, site + "/", out_dir=tmp_path)
+    assert "브라우저" in res.engine or "Chrom" in res.engine or "Edge" in res.engine or res.engine
+    rep = score(res.result_path, load_answers("test", base=site), cfg, resolver="browser")
+    assert rep.tp == rep.answers == 21, (rep.misses, rep.false_positives)
+    assert rep.fp == 0
+    extra = json.loads(Path(res.extra_path).read_text(encoding="utf-8"))["findings"]
+    kinds = {f["extra_finding"].split("(")[0] for f in extra}
+    assert {"PLAIN_AD", "ILLEGAL_LINK"} <= kinds
+    assert res.elapsed_sec < 120
+
+
+def test_scoring_rules(tmp_path, site):
+    from nuriguard.site.scoring import Answer, score
+
+    answers = [Answer(site + "/board/view?id=1200", "p.note", "TRANSPARENT"),
+               Answer(site + "/board/view?id=1200", "div.event", "TRANSPARENT")]
+    doc = {"meta": make_meta(site, 0.0, 10.0), "findings": [
+        {"id": "f_1", "url": site.replace("http://", "https://") + "/board/view/?id=1200#x", "is_violation": True,
+         "location": "div.article-body > p.note", "evidence_text": "a", "technique": "TRANSPARENT"},
+        {"id": "f_2", "url": site + "/board/view?id=1200", "is_violation": True,
+         "location": "div.article-body > p.note", "evidence_text": "a", "technique": "TRANSPARENT"},  # 중복
+        {"id": "f_3", "url": site + "/board/view?id=1200", "is_violation": True,
+         "location": "p", "evidence_text": "a", "technique": "TRANSPARENT"},  # 여러 요소를 가리킴 → 오답
+        {"id": "f_4", "url": site + "/board/view?id=1200", "is_violation": "yes",
+         "location": "div.event", "evidence_text": "a", "technique": "TRANSPARENT"},  # 스키마 위반
+    ]}
+    rep = score(doc, answers, Config(), resolver="static")
+    assert rep.tp == 1 and rep.duplicates == 1 and rep.invalid == 1
+    assert rep.fp == 1 and "특정할 수 없음" in rep.false_positives[0]["reason"]
+    assert rep.fn == 1
+
+
+def test_cli_audit_static(site, tmp_path):
+    env = dict(os.environ, NURIGUARD_DATA_DIR=str(tmp_path / "data"))
+    r = subprocess.run([sys.executable, "-m", "nuriguard.cli", "audit", site + "/", "--engine", "static", "--out",
+                        str(tmp_path), "--no-llm", "--no-deferred", "--json", "-q"],
+                       capture_output=True, text=True, encoding="utf-8", env=env, timeout=300)
+    assert r.returncode == 0, r.stderr
+    summary = json.loads(r.stdout[r.stdout.index("{"):])
+    assert summary["findings"] >= 20
+    assert (tmp_path / "result.json").exists() and (tmp_path / "result_extra.json").exists()
+    r2 = subprocess.run([sys.executable, "-m", "nuriguard.cli", "score", str(tmp_path / "result.json"), "test", "--base", site,
+                         "--resolver", "static"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=300)
+    assert r2.returncode == 0 and "정답 검출" in r2.stdout
+
+
+def test_element_detector_decorator(site, tmp_path):
+    from nuriguard.core.detector import element_detector
+    from nuriguard.core.registry import PluginRegistry
+    from nuriguard.site.auditor import SiteAuditor
+
+    @element_detector(id="test_reversed", name="뒤집은 글자", extra_name="REVERSED", context=None)
+    def detect(text, rec):
+        return "뒤집힌 광고 문구" if "노지카" in text else None
+
+    cfg = _cfg(tmp_path, engine="static")
+    reg = PluginRegistry(cfg).discover()
+    reg._add([detect.detector_class], "test", "tests", None)  # type: ignore[attr-defined]
+    from nuriguard.site.model import ElementRec, FrameSnapshot, PageSnapshot
+
+    frame = FrameSnapshot(index=0, url=site + "/x")
+    frame.elements[0] = ElementRec(i=0, tag="p", own="노지카 사이트", text="노지카 사이트", sel="p.x", has_text=True)
+    snap = PageSnapshot(url=site + "/x", frames=[frame])
+    aud = SiteAuditor(cfg, registry=reg, only={"test_reversed"})
+    aud.prepare()
+    found = aud.analyze(snap)
+    assert len(found) == 1 and found[0].technique == "ETC" and found[0].extra_name == "REVERSED"
+    aud.close()
+
+
+def test_env_loader(tmp_path, monkeypatch):
+    from nuriguard.envfile import load_env
+
+    (tmp_path / ".env").write_text('# 주석\nNURIGUARD_TEST_KEY="abc 123"\nexport OTHER_KEY=x # c\n', encoding="utf-8")
+    monkeypatch.delenv("NURIGUARD_TEST_KEY", raising=False)
+    monkeypatch.delenv("OTHER_KEY", raising=False)
+    loaded = load_env([tmp_path])
+    assert any(str(tmp_path) in p for p in loaded)
+    assert os.environ["NURIGUARD_TEST_KEY"] == "abc 123" and os.environ["OTHER_KEY"] == "x"
+
+
+def test_audit_cancel_writes_result(site, tmp_path):
+    from nuriguard.site.auditor import run_audit
+
+    cancel = threading.Event()
+    cancel.set()
+    res = run_audit(_cfg(tmp_path, engine="static"), site + "/", out_dir=tmp_path, cancel_event=cancel)
+    assert res.cancelled and Path(res.result_path).exists()
+    assert json.loads(Path(res.result_path).read_text(encoding="utf-8"))["findings"] == []

@@ -106,6 +106,19 @@ def normalize(text: str) -> str:
     return t.strip()
 
 
+def normalize_basic(text: str) -> str:
+    """전각·동형 문자 치환(NFKC) 없이 소문자화와 공백 정리만 한 텍스트.
+
+    닮은꼴 글자 위장 여부를 판단할 때 '정규화해야만 드러나는 키워드'를 찾는 비교 기준으로 씁니다.
+    """
+    if not text:
+        return ""
+    t = text.translate(_INVISIBLE_TABLE).lower()
+    t = _WS_RE.sub(" ", t)
+    t = _MULTI_NL_RE.sub("\n\n", t)
+    return t.strip()
+
+
 def compose_jamo(text: str) -> str:
     """분리된 자모(및 유사 문자) 시퀀스를 음절로 조합.
 
