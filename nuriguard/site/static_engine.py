@@ -436,7 +436,12 @@ class StaticAnalyzer:
             if op is not None:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
             if comp["visibility"] in ("hidden", "collapse"):
-                hide.append(("TRANSPARENT", f"visibility:{comp['visibility']}", self._run_top(doc, el, "visibility")))
+                vo = self._run_top(doc, el, "visibility")
+                vis_as = str(self.config.get("audit.visibility_hidden_as", "TRANSPARENT") or "TRANSPARENT").upper()
+                if vis_as != "OFFSCREEN":
+                    hide.append(("TRANSPARENT", f"visibility:{comp['visibility']}", vo))
+                if vis_as in ("OFFSCREEN", "BOTH"):
+                    hide.append(("OFFSCREEN", f"visibility:{comp['visibility']}", vo))
             fill = comp["fill"]
             # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색
             col = fill if fill is not None else comp["color"]

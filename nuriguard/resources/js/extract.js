@@ -22,6 +22,7 @@
   const OPACITY_MIN = opts.opacityMin == null ? 0.1 : opts.opacityMin;
   const CONTRAST_MAX = opts.contrastMax == null ? 1.15 : opts.contrastMax;
   const LOWCON_MAX = opts.lowContrastMax == null ? 1.4 : opts.lowContrastMax;
+  const VIS_AS = (opts.visibilityAs || 'TRANSPARENT').toUpperCase();
   const vw = w.innerWidth || 1920, vh = w.innerHeight || 1080;
   const sx = w.scrollX || 0, sy = w.scrollY || 0;
   const docW = Math.max(root.scrollWidth || 0, body ? body.scrollWidth : 0, vw);
@@ -333,8 +334,12 @@
     // 투명도
     const op = opacityOrigin(el);
     if (op) hide.push(['TRANSPARENT', 'opacity:' + cs(op).opacity + ((cs(op).filter || '').includes('opacity') ? ';filter:' + cs(op).filter : ''), op]);
-    // visibility:hidden (레이아웃은 남기고 시각적으로만 숨김 → 투명 텍스트로 분류)
-    if (c.visibility === 'hidden' || c.visibility === 'collapse') hide.push(['TRANSPARENT', 'visibility:' + c.visibility, runTop(el, 'visibility', c.visibility)]);
+    // visibility:hidden (레이아웃은 남기고 시각적으로만 숨김 → 기본은 투명 텍스트로 분류, 설정으로 변경 가능)
+    if (c.visibility === 'hidden' || c.visibility === 'collapse') {
+      const vo = runTop(el, 'visibility', c.visibility);
+      if (VIS_AS !== 'OFFSCREEN') hide.push(['TRANSPARENT', 'visibility:' + c.visibility, vo]);
+      if (VIS_AS === 'OFFSCREEN' || VIS_AS === 'BOTH') hide.push(['OFFSCREEN', 'visibility:' + c.visibility, vo]);
+    }
     // 글자색 투명 / 배경색과 같은 색
     const col0 = parseColor(c.color);
     const fillRaw = c.webkitTextFillColor || '';

@@ -42,6 +42,7 @@ FIELDS: list[tuple[str, list[tuple[str, str, str, dict[str, Any]]]]] = [
         ("audit.scope", "탐색 범위", "choice", {"options": ["host", "domain", "prefix"]}),
         ("audit.output_dir", "결과 파일 폴더 (비우면 실행 파일 폴더)", "dir", {}),
         ("audit.topic", "meta.topic 값", "str", {}),
+        ("audit.visibility_hidden_as", "visibility:hidden 분류", "choice", {"options": ["TRANSPARENT", "OFFSCREEN", "BOTH"]}),
         ("audit.llm_verify", "애매한 후보 sLLM 재확인", "bool", {}),
         ("audit.run_deferred", "탐지 완료 뒤 이미지 OCR 등 추가 분석", "bool", {}),
         ("audit.write_extra", "추가 유형 결과(result_extra.json) 작성", "bool", {}),

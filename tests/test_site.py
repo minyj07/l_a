@@ -320,3 +320,17 @@ def test_evidence_capture(site, tmp_path):
     assert (tmp_path / "ev.png").stat().st_size > 1000 and "position" in res["revealed"]
     bad = capture_evidence(Config(), site + "/", "p", tmp_path / "bad.png")
     assert not bad["ok"] and "특정할 수 없음" in bad["error"]
+
+
+def test_visibility_hidden_classification_setting(site, tmp_path):
+    """visibility:hidden 분류를 설정으로 바꿀 수 있음 (주최 측 해석에 맞추기)."""
+    from nuriguard.site.auditor import run_audit
+
+    def techs(mode: str) -> set[str]:
+        cfg = _cfg(tmp_path / mode, engine="static", visibility_hidden_as=mode)
+        res = run_audit(cfg, site + "/board/view?id=1200", out_dir=tmp_path / mode)
+        return {f.technique for f in res.findings if f.location.endswith("div.event")}
+
+    assert techs("TRANSPARENT") == {"TRANSPARENT"}
+    assert techs("OFFSCREEN") == {"OFFSCREEN"}
+    assert techs("BOTH") == {"TRANSPARENT", "OFFSCREEN"}

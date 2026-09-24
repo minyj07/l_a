@@ -214,8 +214,9 @@ nuriguard-cli diagnose --bench
 
 **주최 측(1555-6365, gongmo@aipubcon.kr)에 확인하면 좋은 점**
 
-1. `meta.topic` 값: 작성 예시의 `"TOPIC"` 을 그대로 쓰는지, `"불법광고"` 인지 (설정 `audit.topic` 으로 변경 가능)
-2. `visibility:hidden` 을 투명 텍스트(TRANSPARENT)로 보는지, 화면 밖 은닉(OFFSCREEN)으로 보는지 (현재 TRANSPARENT)
+1. `meta.topic` 값: 작성 예시의 `"TOPIC"` 을 그대로 쓰는지, `"불법광고"` 인지 (설정 → 사이트 점검 → 'meta.topic 값' 으로 변경 가능)
+2. `visibility:hidden` 을 투명 텍스트(TRANSPARENT)로 보는지, 화면 밖 은닉(OFFSCREEN)으로 보는지
+   (현재 TRANSPARENT, 설정 → 사이트 점검 → 'visibility:hidden 분류' 로 바꿀 수 있음)
 3. `visually-hidden`/`sr-only`(1px + clip) 로 숨긴 광고를 OFFSCREEN 으로 보는지 (현재 OFFSCREEN 으로 기록)
 4. 숨김 스타일이 **부모**에 있고 광고 문구가 **자식**에 있을 때 location 을 어느 요소로 보는지 (현재 스타일이 지정된 요소)
 5. 여러 페이지에 공통으로 들어간 요소(머리말·꼬리말·위젯)는 페이지마다 기록하는지 (현재 페이지마다 기록)

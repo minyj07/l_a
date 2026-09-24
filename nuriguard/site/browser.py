@@ -434,6 +434,7 @@ async def extract_frames(page: Any, config: Any) -> list[FrameSnapshot]:
         "opacityMin": float(config.get("audit.opacity_threshold", 0.1)),
         "contrastMax": float(config.get("audit.contrast_threshold", 1.15)),
         "lowContrastMax": float(config.get("audit.low_contrast_threshold", 1.4)),
+        "visibilityAs": str(config.get("audit.visibility_hidden_as", "TRANSPARENT") or "TRANSPARENT"),
     }
     max_depth = int(config.get("audit.max_frame_depth", 5))
     frames = [f for f in page.frames if not f.is_detached()]
