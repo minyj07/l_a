@@ -135,3 +135,24 @@ def test_reload_picks_up_changes(tmp_path):
     f.write_text("from nuriguard.sdk import text_detector\n@text_detector(id='ver_test', name='v2')\ndef detect(t):\n    return 0.2\n", encoding="utf-8")
     reg.discover()
     assert reg.get("ver_test").name == "v2"
+
+
+def test_failed_package_reload_uses_fixed_code(tmp_path):
+    d = tmp_path / "p"
+    pkg = d / "brokenpkg"
+    pkg.mkdir(parents=True)
+    (pkg / "impl.py").write_text(textwrap.dedent('''
+        from nuriguard.sdk import TextDetector
+        class Impl(TextDetector):
+            id = "pkg_reload_test"
+            name = "old"
+            def detect_text(self, text, ctx):
+                return 0.0
+    '''), encoding="utf-8")
+    (pkg / "__init__.py").write_text("from .impl import Impl\nraise RuntimeError('broken')\n", encoding="utf-8")
+    reg = PluginRegistry(_cfg(), plugin_dirs=[d]).discover()
+    assert reg.get("pkg_reload_test") is None
+    (pkg / "impl.py").write_text((pkg / "impl.py").read_text(encoding="utf-8").replace('"old"', '"new"'), encoding="utf-8")
+    (pkg / "__init__.py").write_text("from .impl import Impl\n", encoding="utf-8")
+    reg.discover()
+    assert reg.get("pkg_reload_test").name == "new"

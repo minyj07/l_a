@@ -289,7 +289,9 @@ class PluginRegistry:
         try:
             spec.loader.exec_module(module)  # type: ignore[union-attr]
         except Exception as exc:
-            sys.modules.pop(name, None)
+            # 일부만 불러와진 하위 모듈도 제거 (사용자가 고친 뒤 다시 불러올 때 예전 코드가 섞이지 않도록)
+            for key in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+                sys.modules.pop(key, None)
             detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
             self._failures.append(
                 PluginEntry(id=path.stem, cls=None, origin="plugin", module=name, path=str(path), error=detail)
