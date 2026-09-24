@@ -33,7 +33,14 @@ IFRAME_INFO_JS = """(e) => {
   const g = window.__ngx;
   let sel = '', idx = -1;
   if (g) { idx = g.elems.indexOf(e); sel = g.selectorFor(e); }
-  return { tag: e.localName, src: s, abs: abs, srcdoc: e.hasAttribute('srcdoc'), sel: sel, idx: idx };
+  // 같은 주소의 iframe 이 여러 개면 src 만으로는 특정할 수 없음
+  let dup = 0;
+  for (const f of e.ownerDocument.querySelectorAll('iframe, frame')) {
+    const fs = f.getAttribute('src');
+    if (fs === null) continue;
+    try { if (new URL(fs, e.ownerDocument.baseURI).href === abs) dup++; } catch (x) { if (fs === s) dup++; }
+  }
+  return { tag: e.localName, src: s, abs: abs, srcdoc: e.hasAttribute('srcdoc'), sel: sel, idx: idx, dup: dup };
 }"""
 
 SELECTORS_JS = """(ids) => {
@@ -257,7 +264,8 @@ class BrowserSession:
             await self.close()
             raise BrowserUnavailable("사용 가능한 브라우저를 찾지 못했습니다: " + " | ".join(errors[-4:]))
         vw, vh = self.config.get("audit.viewport", [1920, 1080])
-        ua = str(self.config.get("audit.user_agent", "") or "") or None
+        # 'HeadlessChrome' 이 들어간 기본 값 대신 일반 데스크톱 브라우저 값 (사용자에게 보이는 화면과 같게)
+        ua = str(self.config.get("audit.user_agent", "") or "") or str(self.config.get("network.user_agent", "") or "") or None
         self.context = await self.browser.new_context(
             viewport={"width": int(vw), "height": int(vh)},
             ignore_https_errors=True,
@@ -282,6 +290,12 @@ class BrowserSession:
         page = await self.context.new_page()
         self._our_pages.add(page)
         page._ng_net = NetTracker(page)  # type: ignore[attr-defined]
+        page._ng_crashed = False  # type: ignore[attr-defined]
+
+        def _crashed(_p: Any = None, pg: Any = page) -> None:
+            pg._ng_crashed = True
+
+        page.on("crash", _crashed)
         page.on("dialog", lambda d: asyncio.ensure_future(self._dismiss(d)))
         # 페이지가 연 새 창(팝업)은 바로 닫음
         page.on("popup", lambda p: asyncio.ensure_future(self._close_quiet(p)))
@@ -447,9 +461,11 @@ async def extract_frames(page: Any, config: Any) -> list[FrameSnapshot]:
             iframe_idx = info.get("idx") if isinstance(info.get("idx"), int) and info.get("idx") >= 0 else None
             abs_src = info.get("abs") or ""
             tag = info.get("tag") or "iframe"
-            if abs_src and not abs_src.startswith(("about:", "javascript:", "data:")) and not info.get("srcdoc"):
+            if abs_src and not abs_src.startswith(("about:", "javascript:", "data:")) and not info.get("srcdoc") \
+                    and int(info.get("dup") or 1) <= 1:
                 step = f'{tag}[src="{_attr_value(abs_src)}"]'
             else:
+                # src 가 없거나(srcdoc) 같은 주소 iframe 이 여러 개면 문서 안 고유 선택자로 지정
                 step = info.get("sel") or tag
             prefix = out[index_of[parent]].prefix + step + " >>> "
         try:

@@ -32,7 +32,7 @@ DEFAULT_THRESHOLDS = {
     "visible": 0.5,
     "attribute": 0.3,
     "comment": 0.3,
-    "ocr": 0.4,
+    "ocr": 0.25,
     "link": 0.3,
 }
 SOURCE_OF_CONTEXT = {

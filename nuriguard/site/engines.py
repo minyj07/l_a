@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Callable
 
@@ -36,20 +37,56 @@ class BrowserEngine:
     async def start(self) -> None:
         await self.session.start()
         self.label = f"{self.session.label} {self.session.version}".strip()
+        self.restarts = 0
+        self._restart_lock = asyncio.Lock()
 
     async def open_worker(self) -> Any:
-        return await self.session.new_page()
+        # 작업 단위 = 탭을 담은 상자 (탭이 죽으면 새 탭으로 바꿔 끼움)
+        return {"page": await self.session.new_page()}
 
     async def close_worker(self, handle: Any) -> None:
         try:
-            await handle.close()
+            await handle["page"].close()
         except Exception:
             pass
+
+    async def _recover(self, handle: Any) -> None:
+        """탭이 멈췄거나 브라우저가 종료된 경우 새 탭(필요하면 브라우저 재실행)으로 교체."""
+        async with self._restart_lock:
+            browser = self.session.browser
+            if browser is None or not browser.is_connected():
+                if self.restarts >= int(self.config.get("audit.max_browser_restarts", 3)):
+                    raise RuntimeError("브라우저가 반복해서 종료되어 다시 실행하지 않습니다")
+                self.restarts += 1
+                log.warning("브라우저가 종료되어 다시 실행합니다 (%d회)", self.restarts)
+                try:
+                    await self.session.close()
+                except Exception:
+                    pass
+                from .browser import BrowserSession
+
+                self.session = BrowserSession(self.config)
+                await self.session.start()
+            try:
+                await handle["page"].close()
+            except Exception:
+                pass
+            handle["page"] = await self.session.new_page()
 
     async def visit(self, handle: Any, url: str, depth: int, referrer: str) -> PageSnapshot:
         from .browser import snapshot_page
 
-        return await snapshot_page(handle, url, self.config, depth, referrer)
+        page = handle["page"]
+        if page.is_closed() or getattr(page, "_ng_crashed", False):
+            await self._recover(handle)
+            page = handle["page"]
+        snap = await snapshot_page(page, url, self.config, depth, referrer)
+        err = snap.error or ""
+        if ("has been closed" in err or "crash" in err.lower() or "Target closed" in err) and not snap.frames:
+            # 탭/브라우저 이상 → 복구 후 한 번 더 시도
+            await self._recover(handle)
+            snap = await snapshot_page(handle["page"], url, self.config, depth, referrer)
+        return snap
 
     async def resolve(self, snap: PageSnapshot, frame_index: int, ids: list[int]) -> dict[int, str]:
         from .browser import resolve_selectors
@@ -79,7 +116,7 @@ class BrowserEngine:
         """분석이 끝난 뒤 스크립트 링크를 눌러 숨은 이동 주소를 찾음 (결과에 영향 없도록 마지막에 실행)."""
         from .browser import discover_js_links
 
-        snap.discovered = await discover_js_links(handle, self.config, self.clicked)
+        snap.discovered = await discover_js_links(handle["page"], self.config, self.clicked)
 
     def detach(self, snap: PageSnapshot) -> None:
         from .browser import release_frames

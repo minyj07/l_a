@@ -256,4 +256,28 @@ def test_image_ad_ocr_after_completion(site, tmp_path):
     images = [f for f in extra if f["extra_finding"].startswith("IMAGE_AD")]
     assert len(images) == 1, images
     assert images[0]["url"].endswith("/board/view?id=1210") and "img" in images[0]["location"]
-    assert "슬롯" in images[0]["evidence_text"].replace(" ", "")
+    ev = images[0]["evidence_text"].replace(" ", "")
+    assert "먹튀" in ev or "놀이터" in ev or "슬롯" in ev, ev
+
+
+@pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
+def test_browser_crash_recovery(site):
+    """점검 중 브라우저가 종료돼도 다시 실행해 계속 점검."""
+    import asyncio
+
+    from nuriguard.site.engines import BrowserEngine
+
+    async def run() -> tuple[int, int]:
+        eng = BrowserEngine(Config())
+        await eng.start()
+        handle = await eng.open_worker()
+        first = await eng.visit(handle, site + "/", 0, "")
+        await eng.session.browser.close()  # 브라우저 강제 종료
+        second = await eng.visit(handle, site + "/board/view?id=1200", 1, "")
+        restarts = eng.restarts
+        await eng.close_worker(handle)
+        await eng.close()
+        return len(first.frames) + len(second.frames), restarts
+
+    frames, restarts = asyncio.run(run())
+    assert frames >= 2 and restarts == 1

@@ -632,7 +632,9 @@ class StaticEngine:
                     continue
                 attr = src.replace("\\", "\\\\").replace('"', '\\"')
                 tag = parent.tags[info["i"]] if 0 <= int(info.get("i", -1)) < len(parent.tags) else "iframe"
-                prefix = parent.prefix + f'{tag}[src="{attr}"] >>> '
+                same = sum(1 for x in parent.iframes if x.get("abs") == src)
+                step = f'{tag}[src="{attr}"]' if same <= 1 and not info.get("srcdoc") else (info.get("sel") or tag)
+                prefix = parent.prefix + step + " >>> "
                 child, cdoc = analyzer.analyze(r.text, strip_fragment(r.final_url or src), len(snap.frames), prefix, parent.depth + 1)
                 child.parent = parent.index
                 child.iframe_element = info.get("i")
