@@ -522,7 +522,11 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
                 await page.wait_for_load_state("networkidle", timeout=int(min(remaining, quiet + 1.5) * 1000))
             except Exception:
                 pass
-    # DOM 이 더 바뀌지 않는지 짧게 확인
+    await _dom_settle(page, deadline)
+
+
+async def _dom_settle(page: Any, deadline: float) -> None:
+    """DOM 이 더 바뀌지 않는지 짧게 확인."""
     last = None
     for _ in range(4):
         try:
@@ -535,6 +539,25 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
         if time.monotonic() > deadline:
             break
         await asyncio.sleep(0.08)
+
+
+async def _after_click(page: Any, idle_ms: int, max_ms: int, min_ms: int) -> None:
+    """클릭 뒤 기다리기: 최소 min_ms 동안 기다린 뒤, 진행 중인 요청이 끝나고 idle_ms 동안 조용해질 때까지.
+
+    로딩 표시 뒤 늦게 요청하는 사이트나 요청 이벤트가 늦게 도착하는 느린 PC 에서도
+    AJAX 응답(댓글·목록)을 놓치지 않도록 요청이 시작될 시간을 먼저 줍니다.
+    """
+    tracker = getattr(page, "_ng_net", None)
+    t0 = time.monotonic()
+    deadline = t0 + max_ms / 1000
+    quiet = max(0.05, idle_ms / 1000)
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+        if time.monotonic() - t0 < min_ms / 1000:
+            continue
+        if tracker is None or (not tracker.busy() and tracker.quiet_for() >= quiet):
+            break
+    await _dom_settle(page, deadline)
 
 
 async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referrer: str = "") -> PageSnapshot:
@@ -802,9 +825,9 @@ async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[s
             except Exception:
                 pass
             await asyncio.sleep(0.05 if c.get("kind") == "ui" else 0.02)
-        await asyncio.sleep(0.1)
-        # AJAX 로 목록을 불러오는 경우 응답이 올 때까지
-        await settle(page, int(float(config.get("audit.idle_ms", 200))), 2500)
+        # AJAX 로 목록을 불러오는 경우 응답이 올 때까지 (주소 없는 버튼을 눌렀으면 요청 시작을 조금 더 기다림)
+        ui = any(c.get("kind") == "ui" for c in cands)
+        await _after_click(page, int(float(config.get("audit.idle_ms", 200))), 3000, 600 if ui else 250)
         try:
             harvested = await page.evaluate(HARVEST_END_JS)
         except Exception:
@@ -868,8 +891,7 @@ async def expand_more(page: Any, config: Any) -> dict[str, Any] | None:
             before = await page.evaluate(_COUNT_JS)
             await page.evaluate(MORE_CLICK_JS, cands[0]["k"])
             clicks += 1
-            await asyncio.sleep(0.05)
-            await settle(page, idle, 3000)
+            await _after_click(page, idle, 4000, 700)
             if await page.evaluate(_COUNT_JS) > before:
                 # 요소가 늘었으면(댓글·목록이 붙음) 같은 버튼을 다시 눌러 다음 쪽도 불러옴
                 stale = 0
