@@ -117,7 +117,8 @@ class MainWindow(QMainWindow):
         self.plugin_label.setText(f"탐지기 {on}/{len(ids)} 사용" + (f" · 로드 오류 {fails}" if fails else ""))
 
     def _open_manual(self) -> None:
-        for cand in (app_paths.app_dir() / "README.html", app_paths.app_dir() / "README.md"):
+        for cand in (app_paths.app_dir() / "docs" / "사용설명서.html", app_paths.app_dir() / "docs" / "사용설명서.md",
+                     app_paths.app_dir() / "README.html", app_paths.app_dir() / "README.md"):
             if cand.exists():
                 open_path(cand)
                 return

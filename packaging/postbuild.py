@@ -27,9 +27,8 @@ def copy_tree(src: Path, dst: Path, patterns: tuple[str, ...] = ("*",)) -> int:
     return n
 
 
-def render_readme() -> None:
-    md = (ROOT / "README.md").read_text(encoding="utf-8")
-    shutil.copy2(ROOT / "README.md", DIST / "README.md")
+def _md_to_html(md_path: Path, out_path: Path, title: str) -> None:
+    md = md_path.read_text(encoding="utf-8")
     try:
         import markdown
 
@@ -38,14 +37,27 @@ def render_readme() -> None:
         import html
 
         body = f"<pre>{html.escape(md)}</pre>"
-    (DIST / "README.html").write_text(
-        "<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'><title>NuriGuard 사용 설명서</title>"
+    # 문서 안의 .md 링크를 변환된 .html 로
+    body = body.replace('.md"', '.html"').replace(".md#", ".html#")
+    out_path.write_text(
+        f"<!DOCTYPE html><html lang='ko'><head><meta charset='utf-8'><title>{title}</title>"
         "<style>body{font-family:'Malgun Gothic',sans-serif;max-width:980px;margin:24px auto;padding:0 16px;"
         "line-height:1.6;color:#222}code,pre{background:#f4f5f7;border-radius:4px}pre{padding:10px;overflow:auto}"
-        "table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}</style></head><body>"
+        "table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}img{max-width:100%}</style></head><body>"
         f"{body}</body></html>",
         encoding="utf-8",
     )
+
+
+def render_readme() -> None:
+    shutil.copy2(ROOT / "README.md", DIST / "README.md")
+    _md_to_html(ROOT / "README.md", DIST / "README.html", "NuriGuard 안내")
+    docs = DIST / "docs"
+    docs.mkdir(exist_ok=True)
+    for name, title in (("사용설명서", "NuriGuard 사용설명서"), ("실행_빌드_매뉴얼", "NuriGuard 실행·빌드 매뉴얼")):
+        src = ROOT / "docs" / f"{name}.md"
+        if src.exists():
+            _md_to_html(src, docs / f"{name}.html", title)
 
 
 def bundle_browser() -> None:
