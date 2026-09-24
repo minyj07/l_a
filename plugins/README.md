@@ -6,6 +6,57 @@
 
 추가한 뒤에는 **탐지기 관리 → 선택 검증**(계약 검증)과 **검증 탭**(정답 데이터로 기여도 확인)을 꼭 실행하세요.
 
+## 0. 사이트 점검용 요소 탐지기 (result.json / result_extra.json)
+
+공모전 방식의 **사이트 점검**(진입 URL → 하위 페이지·게시글·댓글·iframe 탐색)은 '요소 탐지기'가 담당합니다.
+브라우저가 계산한 스타일로 판정한 은닉 정보와 원문 텍스트를 요소 단위로 받아, 검출할 요소를 돌려주면
+엔진이 **CSS 선택자(location)** 를 계산하고 결과 파일에 기록합니다.
+
+```python
+# plugins/my_reversed.py
+from nuriguard.sdk import element_detector
+
+@element_detector(id="my_reversed", name="거꾸로 쓴 광고", extra_name="REVERSED(거꾸로 쓴 광고 문구)")
+def detect(text, rec):                  # 텍스트가 있는 요소마다 호출
+    return "거꾸로 쓴 '카지노'" if "노지카" in text else None
+```
+
+- 반환: `None/False`(검출 안 함), `True`/0.5 이상 점수/문자열(판단 근거) → 검출
+- `context="hidden"`(기본)이면 문구가 불법광고로 판정될 때만 검출합니다 (`context=None` 이면 판정 생략).
+- `technique="ETC"`(기본)는 result_extra.json, `"HOMOGLYPH"/"JAMO"/"TRANSPARENT"/"OFFSCREEN"` 은 result.json 에 기록됩니다.
+  기본 4종 탐지기(`homoglyph`, `jamo`, `transparent_text`, `offscreen_text`)를 **같은 ID 로 넣으면 교체**됩니다.
+
+클래스로 만들면 페이지 전체를 보고 여러 요소를 돌려줄 수 있습니다 (`_examples/example_element_plugin.py`).
+
+```python
+from nuriguard.sdk import ElementDetector, ElementFinding
+
+class MyDetector(ElementDetector):
+    id = "my_detector"; name = "나의 요소 탐지기"; version = "1.0.0"
+    technique = "ETC"; extra_name = "MY_TYPE(설명)"
+    stage = "inline"          # deferred 로 하면 탐지 완료(result.json 작성) 뒤에 실행 (느린 OCR 등)
+
+    def detect_page(self, page, ctx):
+        out = []
+        for frame in page.frames:                       # 메인 문서 + iframe 문서 (frame.prefix = 'iframe[src="…"] >>> ')
+            for rec in frame.text_elements():           # rec.own(직접 텍스트), rec.full_text, rec.visible
+                for h in rec.hide:                      # 은닉 정보: h.technique, h.reason(예: display:none), h.origin(적용 요소)
+                    ...
+                v = ctx.ad(rec.full_text, "hidden")    # 불법광고 문구 판정 (hidden/obfuscated/visible/attribute/ocr)
+                if v.is_ad:
+                    out.append(ElementFinding(technique=self.technique, extra_name=self.extra_name,
+                                              evidence=rec.full_text, frame=frame.index, element=rec.i,
+                                              reason=v.describe(), confidence=0.8))
+        return out
+```
+
+`frame` 에는 이 밖에도 `links`, `images`, `iframes`, `comments`(HTML 주석), `pseudo`(CSS ::before/::after),
+`attrs`(title·alt 등), `meta`, `scripts` 가 들어 있습니다.
+
+**검증**: 탐지기 관리 탭의 *선택 검증*은 요소 탐지기를 내장 테스트 사이트 페이지로 실행해 반환 형식·시간·결정성과
+정답셋 대비 검출 수를 확인합니다. 전체 흐름은 사이트 점검 탭의 **[테스트 사이트로 검증]** 또는
+`nuriguard-cli audit … --answers 정답.json` 으로 확인하세요.
+
 ## 1. 함수 하나로 (가장 쉬움)
 
 ```python

@@ -31,6 +31,9 @@ if ($WithLlm) { $dl += "--llm" }
 if ($LlmUrl) { $dl += @("--llm-url", $LlmUrl) }
 python packaging\download_models.py @dl
 
+# Edge 를 쓸 수 없는 PC 대비 동봉용 Chromium (NURIGUARD_BUNDLE_BROWSER=0 이면 동봉 안 함)
+if ($env:NURIGUARD_BUNDLE_BROWSER -ne "0") { python -m playwright install chromium-headless-shell }
+
 python -m pytest -q
 python -m PyInstaller packaging\nuriguard.spec --noconfirm --clean
 python packaging\postbuild.py

@@ -141,7 +141,7 @@ def test_scoring_rules(tmp_path, site):
 
     answers = [Answer(site + "/board/view?id=1200", "p.note", "TRANSPARENT"),
                Answer(site + "/board/view?id=1200", "div.event", "TRANSPARENT")]
-    doc = {"meta": make_meta(site, 0.0, 10.0), "findings": [
+    doc = {"meta": make_meta(site, 1_790_000_000.0, 1_790_000_010.0), "findings": [
         {"id": "f_1", "url": site.replace("http://", "https://") + "/board/view/?id=1200#x", "is_violation": True,
          "location": "div.article-body > p.note", "evidence_text": "a", "technique": "TRANSPARENT"},
         {"id": "f_2", "url": site + "/board/view?id=1200", "is_violation": True,
@@ -202,7 +202,7 @@ def test_env_loader(tmp_path, monkeypatch):
     monkeypatch.delenv("NURIGUARD_TEST_KEY", raising=False)
     monkeypatch.delenv("OTHER_KEY", raising=False)
     loaded = load_env([tmp_path])
-    assert any(str(tmp_path) in p for p in loaded)
+    assert any(Path(p) == (tmp_path / ".env").resolve() for p in loaded)
     assert os.environ["NURIGUARD_TEST_KEY"] == "abc 123" and os.environ["OTHER_KEY"] == "x"
 
 

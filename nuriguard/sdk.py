@@ -11,7 +11,15 @@
     def detect(text):
         return 0.9 if "바카라" in text else 0.0
 
-예시 2) 클래스로 만드는 페이지 탐지기::
+예시 2) 사이트 점검용 요소 탐지기 (result_extra.json 의 추가 유형)::
+
+    from nuriguard.sdk import element_detector
+
+    @element_detector(id="reversed_text", name="뒤집은 글자", extra_name="REVERSED(거꾸로 쓴 광고 문구)")
+    def detect(text, rec):
+        return "거꾸로 쓴 '카지노'" if "노지카" in text else None
+
+예시 3) 클래스로 만드는 페이지 탐지기::
 
     from nuriguard.sdk import Detector, DetectorResult, Finding, Phase
 
@@ -31,6 +39,7 @@ from .core.categories import CATEGORY_IDS, CATEGORY_LABELS, category_label
 from .core.context import DetectionContext, ScanCancelled, Services, SetupEnv
 from .core.detector import (
     Detector,
+    ElementDetector,
     Enricher,
     Phase,
     PluginBase,
@@ -40,6 +49,7 @@ from .core.detector import (
     Verifier,
     clamp01,
     coerce_result,
+    element_detector,
     page_detector,
     text_detector,
 )
@@ -58,19 +68,27 @@ from .core.models import (
 )
 from .core.registry import register
 from .core.textnorm import compact, normalize, prepare
+from .site.model import CORE_TECHNIQUES, ElementFinding, ElementRec, FrameSnapshot, HideInfo, PageSnapshot
 
 __all__ = [
     "AggregateResult",
     "CATEGORY_IDS",
     "CATEGORY_LABELS",
+    "CORE_TECHNIQUES",
     "DetectionContext",
     "Detector",
     "DetectorResult",
+    "ElementDetector",
+    "ElementFinding",
+    "ElementRec",
     "Enricher",
     "Finding",
+    "FrameSnapshot",
+    "HideInfo",
     "ImageInfo",
     "LinkInfo",
     "PageContent",
+    "PageSnapshot",
     "Phase",
     "PluginBase",
     "PluginKind",
@@ -89,6 +107,7 @@ __all__ = [
     "clamp01",
     "coerce_result",
     "compact",
+    "element_detector",
     "normalize",
     "page_detector",
     "prepare",

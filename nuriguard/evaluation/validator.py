@@ -178,6 +178,12 @@ def validate_plugin(entry: PluginEntry, config: Any, services: Services | None =
         rep.add("초기화", FAIL, f"인스턴스 생성 실패: {type(exc).__name__}: {exc}")
         return rep
 
+    if cls.kind == PluginKind.ELEMENT:
+        _validate_element(entry, inst, config, services, rep, timeout)
+        if own_services:
+            services.close()
+        return rep
+
     pages = fixture_pages(config)
 
     def run_once(page: PageContent) -> DetectorResult:
@@ -271,3 +277,150 @@ def validate_plugin(entry: PluginEntry, config: Any, services: Services | None =
     if own_services:
         services.close()
     return rep
+
+
+# ---------------------------------------------------------------------------
+# 요소 탐지기(사이트 점검) 검증: 내장 테스트 사이트 페이지를 정적 분석한 스냅샷으로 실행
+# ---------------------------------------------------------------------------
+TEST_SITE_BASE = "http://testsite.nuriguard"
+_ROUTES = {
+    "/": "index.html",
+    "/board/list": "board/list_1.html",
+    "/board/view?id=1024": "board/view_1024.html",
+    "/board/view?id=1180": "board/view_1180.html",
+    "/board/view?id=1200": "board/view_1200.html",
+    "/board/view?id=1210": "board/view_1210.html",
+    "/board/view?id=1220": "board/view_1220.html",
+    "/board/view?id=1300": "board/view_1300.html",
+    "/about.html": "about.html",
+}
+
+
+def element_fixture_snapshots(config: Any) -> list[Any]:
+    """테스트 사이트 페이지(네트워크 없이 파일에서 읽음) → PageSnapshot 목록."""
+    from ..site.model import PageSnapshot
+    from ..site.static_engine import StaticAnalyzer
+    from ..site.testsite import WWW
+
+    def fetch_text(url: str) -> str | None:
+        path = url.replace(TEST_SITE_BASE, "").split("?")[0].lstrip("/")
+        f = WWW / path
+        return f.read_text(encoding="utf-8") if f.is_file() else None
+
+    analyzer = StaticAnalyzer(config, fetch_text)
+    snaps = []
+    for route, rel in _ROUTES.items():
+        html = (WWW / rel).read_text(encoding="utf-8")
+        url = TEST_SITE_BASE + route
+        frame, _doc = analyzer.analyze(html, url, 0, "", 0)
+        snaps.append(PageSnapshot(url=url, title=frame.title, frames=[frame], engine="static"))
+    return snaps
+
+
+def _validate_element(entry: PluginEntry, inst: Any, config: Any, services: Services, rep: ValidationReport,
+                      timeout: float) -> None:
+    from ..site.adscore import AdScorer
+    from ..site.auditor import AuditContext
+    from ..site.model import CORE_TECHNIQUES, ElementFinding
+    from ..site.scoring import load_answers, norm_location
+    from ..site.urls import compare_key
+
+    try:
+        snaps = element_fixture_snapshots(config)
+    except Exception as exc:
+        rep.add("표본 준비", FAIL, f"테스트 사이트 표본을 만들지 못했습니다: {exc}")
+        return
+    scorer = AdScorer.from_config(config, services)
+
+    def run(snap: Any) -> list[Any]:
+        ctx = AuditContext(config, services, scorer, snap)
+        return list(inst.detect_page(snap, ctx) or [])
+
+    outputs: dict[str, list[Any]] = {}
+    failures, bad = [], []
+    times = []
+    for snap in snaps:
+        res, sec, exc, to = _call(lambda s=snap: run(s), timeout)
+        times.append(sec)
+        if to:
+            failures.append(f"{snap.url}: 시간 초과")
+            continue
+        if exc is not None:
+            failures.append(f"{snap.url}: {type(exc).__name__}: {exc}")
+            continue
+        for f in res:
+            ok = isinstance(f, ElementFinding) and isinstance(f.evidence, str) and \
+                (f.technique in CORE_TECHNIQUES or (f.technique == "ETC")) and (f.location or f.element is not None)
+            if not ok:
+                bad.append(f"{snap.url}: {type(f).__name__} {getattr(f, 'technique', '?')}")
+        outputs[snap.url] = res
+    if failures:
+        rep.add("실행 계약", FAIL, "; ".join(failures[:5]))
+    elif bad:
+        rep.add("실행 계약", FAIL, "잘못된 반환 항목: " + "; ".join(bad[:5]))
+    else:
+        n = sum(len(v) for v in outputs.values())
+        rep.add("실행 계약", PASS, f"테스트 사이트 {len(snaps)}쪽 정상 실행, 검출 {n}건")
+    rep.avg_ms = sum(times) / max(1, len(times)) * 1000
+    limit = {"low": 200, "medium": 1500, "high": 10000}.get(inst.cost, 1500)
+    rep.add("처리 시간", PASS if rep.avg_ms <= limit else WARN, f"페이지당 평균 {rep.avg_ms:.0f}ms (비용 '{inst.cost}' 기준 {limit}ms)")
+    if failures or bad:
+        return
+    # 결정성
+    again = run(snaps[2])
+    same = [(f.technique, f.element, f.location) for f in again] == [(f.technique, f.element, f.location) for f in outputs[snaps[2].url]]
+    rep.add("결정성", PASS if same else WARN, "" if same else "같은 입력에 다른 결과")
+    # 정답셋 대비 성능 (4종 탐지기)
+    tech = getattr(inst, "technique", "ETC")
+    if tech not in CORE_TECHNIQUES:
+        rep.add("정답셋 비교", SKIP, "추가 유형(ETC) 탐지기는 정답셋이 없어 건너뜀")
+        return
+    answers = [a for a in load_answers("test", base=TEST_SITE_BASE) if a.technique == tech and ">>>" not in a.location]
+    from ..loaders.fetch import Fetcher  # noqa: F401  (정적 비교는 파일 기반)
+    from ..site.static_engine import _Doc  # noqa: F401
+
+    # 선택자 비교: 표본 문서에서 정답 선택자와 검출 요소가 같은지
+    import lxml.html
+
+    from ..site.css import compile_selector
+    from ..site.testsite import WWW
+
+    tp = fp = 0
+    matched = set()
+    for snap in snaps:
+        route = snap.url.replace(TEST_SITE_BASE, "")
+        doc = lxml.html.document_fromstring((WWW / _ROUTES[route]).read_text(encoding="utf-8"))
+        allel = [e for e in doc.iter() if isinstance(e.tag, str)]
+        frame = snap.frames[0]
+        for f in outputs.get(snap.url, []):
+            if f.technique != tech or f.frame != 0:
+                continue
+            sel = f.location or (frame.elements[f.element].sel if f.element in frame.elements else "")
+            xp = compile_selector(sel) if sel else None
+            mine = xp(doc) if xp is not None else []
+            hit = False
+            for n, a in enumerate(answers):
+                if n in matched or compare_key(a.url) != compare_key(snap.url):
+                    continue
+                axp = compile_selector(norm_location(a.location))
+                theirs = axp(doc) if axp is not None else []
+                if len(mine) == 1 and len(theirs) == 1 and allel.index(mine[0]) == allel.index(theirs[0]):
+                    matched.add(n)
+                    hit = True
+                    break
+            tp += 1 if hit else 0
+            fp += 0 if hit else 1
+    # 정적 HTML 에 없는 정답(스크립트로 만드는 댓글 등)은 모수에서 제외
+    total = 0
+    for a in answers:
+        route = a.url.replace(TEST_SITE_BASE, "")
+        rel = next((v for k, v in _ROUTES.items() if compare_key(TEST_SITE_BASE + k) == compare_key(a.url)), None)
+        if rel is None:
+            continue
+        doc = lxml.html.document_fromstring((WWW / rel).read_text(encoding="utf-8"))
+        axp = compile_selector(norm_location(a.location))
+        if axp is not None and len(axp(doc)) == 1:
+            total += 1
+    msg = f"{tech}: 정답 {total}건 중 {tp}건 검출, 오탐 {fp}건 (정적 분석 표본, iframe·스크립트로 만든 요소 제외)"
+    rep.scores = {"tp": float(tp), "fp": float(fp), "answers": float(total)}
+    rep.add("정답셋 비교", PASS if tp == total and fp == 0 else WARN, msg)

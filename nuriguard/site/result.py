@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -34,7 +34,11 @@ def iso_now() -> str:
 
 
 def iso_from_ts(ts: float) -> str:
-    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    # 기준 시각(UTC)으로 만든 뒤 PC 의 지역 시간대로 변환 (Windows 에서 1970년 근처 값의 localtime 오류 방지)
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone().isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="seconds")
 
 
 def _writable(d: Path) -> bool:
