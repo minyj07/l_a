@@ -62,6 +62,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = parse_qs(parts.query)
         path = parts.path
         Handler.hits.append(self.path)
+        if path == "/go":
+            # 다른 호스트 이름으로 이동하는 진입 주소 (localhost → 127.0.0.1) 검증용
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if "delete" in path:
             Handler.forbidden_hits.append(self.path)
             self._send(403, "<h1>forbidden</h1>".encode(), "text/html; charset=utf-8")

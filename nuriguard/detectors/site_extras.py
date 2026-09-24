@@ -441,12 +441,18 @@ class ImageAdOcrDetector(_Extra):
     default_options: ClassVar[dict[str, Any]] = {"include_gray": False, "max_images": 300, "min_side": 40}
 
     def setup(self, env: Any) -> None:
-        if str(env.config.get("ocr.backend", "auto")) == "none":
+        if str(env.config.get("ocr.backend", "auto")) == "none" or not env.config.get("ocr.enabled", True):
             raise PluginUnavailable("OCR 이 꺼져 있습니다")
         try:
             import rapidocr  # noqa: F401
         except Exception as exc:
             raise PluginUnavailable(f"OCR 라이브러리 없음: {exc}") from exc
+        from .. import app_paths
+
+        rec = app_paths.resolve_model_path(env.config.get("ocr.rec_model", ""))
+        if rec is None or not rec.exists():
+            # 기본 내장 모델(중국어·영어)로는 한글을 읽지 못해 시간만 쓰므로 사용 안 함
+            raise PluginUnavailable("한국어 OCR 모델(models/ocr/rec_korean.onnx)이 없습니다")
         self._pool = None
         self._done: dict[str, str] = {}
 

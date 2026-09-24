@@ -217,3 +217,43 @@ def test_audit_cancel_writes_result(site, tmp_path):
     res = run_audit(_cfg(tmp_path, engine="static"), site + "/", out_dir=tmp_path, cancel_event=cancel)
     assert res.cancelled and Path(res.result_path).exists()
     assert json.loads(Path(res.result_path).read_text(encoding="utf-8"))["findings"] == []
+
+
+def test_entry_redirect_to_other_host(site, tmp_path):
+    """진입 주소가 다른 호스트로 이동해도(예: example.go.kr → www.example.go.kr) 하위 페이지를 탐색."""
+    from nuriguard.site.auditor import run_audit
+
+    port = site.rsplit(":", 1)[1]
+    res = run_audit(_cfg(tmp_path, engine="static"), f"http://localhost:{port}/go", out_dir=tmp_path)
+    visited = [p for p in res.pages if not p.error]
+    assert len(visited) >= 10, [p.url for p in res.pages]
+    assert len(res.findings) >= 20
+
+
+def _korean_ocr_model() -> bool:
+    from nuriguard import app_paths
+
+    try:
+        import rapidocr  # noqa: F401
+    except Exception:
+        return False
+    rec = app_paths.resolve_model_path(Config().get("ocr.rec_model", ""))
+    return bool(rec and rec.exists())
+
+
+@pytest.mark.skipif(not _korean_ocr_model(), reason="한국어 OCR 모델 없음 (packaging/download_models.py --ocr)")
+def test_image_ad_ocr_after_completion(site, tmp_path):
+    """탐지 완료 뒤 OCR 로 배너 이미지 속 광고 문구를 찾아 result_extra.json 을 갱신 (정상 배너는 제외)."""
+    from nuriguard.site.auditor import run_audit
+
+    phases = []
+    from nuriguard.site.auditor import AuditCallbacks
+
+    cfg = _cfg(tmp_path, engine="static", run_deferred=True)
+    res = run_audit(cfg, site + "/", out_dir=tmp_path, callbacks=AuditCallbacks(on_phase=lambda n, i: phases.append(n)))
+    assert phases.index("done") < phases.index("extras_done")
+    extra = json.loads(Path(res.extra_path).read_text(encoding="utf-8"))["findings"]
+    images = [f for f in extra if f["extra_finding"].startswith("IMAGE_AD")]
+    assert len(images) == 1, images
+    assert images[0]["url"].endswith("/board/view?id=1210") and "img" in images[0]["location"]
+    assert "슬롯" in images[0]["evidence_text"].replace(" ", "")

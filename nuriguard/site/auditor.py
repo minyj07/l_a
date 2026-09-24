@@ -542,9 +542,14 @@ class _Crawl:
         self.engine_label = ""
         self.stats: dict[str, Any] = {}
         self.scope = str(self.config.get("audit.scope", "host") or "host")
+        # 진입 주소가 다른 호스트로 이동(리다이렉트)하면 최종 주소도 탐색 범위에 넣음
+        self.scope_urls: list[str] = [entry]
         self.max_pages = int(self.config.get("audit.max_pages", 3000))
         self.max_depth = int(self.config.get("audit.max_depth", 50))
         self.keep_snapshots = bool(auditor.deferred) and bool(self.config.get("audit.run_deferred", True))
+
+    def _in_scope(self, url: str) -> bool:
+        return any(in_scope(url, base, self.scope) for base in self.scope_urls)
 
     def _time_up(self) -> bool:
         if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -613,6 +618,9 @@ class _Crawl:
         # 리다이렉트된 최종 주소도 방문 처리
         if snap.url:
             self.seen.add(compare_key(snap.url))
+            if depth == 0 and not self._in_scope(snap.url):
+                self.scope_urls.append(snap.url)
+                log.info("진입 주소가 %s 로 이동해 탐색 범위에 추가", snap.url)
         if snap.frames:
             # 같은 페이지를 다른 주소(목록 상태 쿼리·index 파일)로 다시 연 경우만 중복으로 처리
             dkey = (alias_key(snap.url), snap.content_hash)
@@ -621,7 +629,7 @@ class _Crawl:
                 report.duplicate_of = dup
             else:
                 self.hashes[dkey] = snap.url
-                in_scope_page = in_scope(snap.url, self.entry, self.scope) or depth == 0
+                in_scope_page = self._in_scope(snap.url) or depth == 0
                 if in_scope_page:
                     found = self.a.analyze(snap)
                     need = self.a.missing_selectors(snap, found)
@@ -642,7 +650,7 @@ class _Crawl:
                             except Exception:
                                 pass
                     if self.keep_snapshots:
-                        self.snapshots.append(snap)
+                        self.snapshots.append(_slim(snap))
             report.frames = len(snap.frames)
             report.elements = sum(len(f.elements) for f in snap.frames)
             # 링크 수집 (스크립트 링크 클릭 탐색은 분석이 끝난 뒤 실행해 결과에 영향 없음)
@@ -671,7 +679,7 @@ class _Crawl:
         out: list[str] = []
         for u in getattr(snap, "discovered", []) or []:
             c = normalize_link(u, snap.url)
-            if c and is_crawlable(c) and in_scope(c, self.entry, self.scope):
+            if c and is_crawlable(c) and self._in_scope(c):
                 out.append(c)
         for frame in snap.frames:
             base = frame.url or snap.url
@@ -686,9 +694,21 @@ class _Crawl:
                 if raw.lower().startswith("javascript:"):
                     cands.extend(normalize_link(u, base) for u in urls_from_script(raw, base))
                 for c in cands:
-                    if c and is_crawlable(c) and in_scope(c, self.entry, self.scope):
+                    if c and is_crawlable(c) and self._in_scope(c):
                         out.append(c)
         return out
+
+
+def _slim(snap: PageSnapshot) -> PageSnapshot:
+    """탐지 완료 뒤 분석(OCR 등)에 필요한 정보(이미지·프레임 경로)만 남긴 가벼운 복사본."""
+    from .model import FrameSnapshot
+
+    frames = []
+    for f in snap.frames:
+        frames.append(FrameSnapshot(index=f.index, url=f.url, prefix=f.prefix, depth=f.depth, title=f.title,
+                                    parent=f.parent, iframe_element=f.iframe_element, images=list(f.images)))
+    return PageSnapshot(url=snap.url, requested_url=snap.requested_url, title=snap.title, status=snap.status,
+                        frames=frames, depth=snap.depth, engine=snap.engine)
 
 
 def _preview(f: ElementFinding, title: str) -> SiteFinding:

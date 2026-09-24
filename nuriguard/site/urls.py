@@ -98,13 +98,17 @@ def _registrable(host: str) -> str:
         return ".".join(parts[-2:])
 
 
+def _strip_www(key: str) -> str:
+    return key[4:] if key.startswith("www.") else key
+
+
 def in_scope(url: str, entry_url: str, scope: str = "host") -> bool:
-    """탐색 범위: host(같은 호스트·포트), domain(같은 등록 도메인), prefix(진입 경로 하위)."""
+    """탐색 범위: host(같은 호스트·포트, www. 유무 무시), domain(같은 등록 도메인), prefix(진입 경로 하위)."""
     if not url.lower().startswith(("http://", "https://")):
         return False
     if scope == "domain":
         return _registrable(host_of(url)) == _registrable(host_of(entry_url))
-    if site_key(url) != site_key(entry_url):
+    if _strip_www(site_key(url)) != _strip_www(site_key(entry_url)):
         return False
     if scope == "prefix":
         base = urlsplit(entry_url).path or "/"
