@@ -1,0 +1,11 @@
+body { margin: 0; background: #ffffff; color: #222222; font-family: "Malgun Gothic", sans-serif; }
+#skipnav a { position: absolute; left: -9999px; top: 0; }
+#skipnav a:focus { left: 0; }
+.gnb .sub { display: none; }
+.sr-only, .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; white-space: nowrap; }
+.ir { text-indent: -9999px; overflow: hidden; }
+.dark-box { background: #1d2a3a; color: #ffffff; padding: 10px; }
+.hidden-link { position: absolute; left: -9999px; }
+.cmt.ghost { opacity: 0; }
+.tbl { border-collapse: collapse; }
+.layer { display: none; }

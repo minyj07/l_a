@@ -1,0 +1,193 @@
+name: Windows 설치본 빌드
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_llm:
+        description: "sLLM 모델(GGUF, 약 1.1GB)을 설치본에 포함"
+        type: boolean
+        default: false
+      llm_url:
+        description: "포함할 GGUF 모델 URL (비우면 기본 Qwen2.5-1.5B-Instruct Q4_K_M)"
+        type: string
+        default: ""
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "requirements*.txt"
+      - "pyproject.toml"
+      - "nuriguard/**"
+      - ".github/workflows/build-windows.yml"
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # 태그 빌드 때 릴리스에 설치본 첨부
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      INCLUDE_LLM: ${{ startsWith(github.ref, 'refs/tags/') || inputs.include_llm == true }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: llama-cpp-python 빌드 캐시
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: wheels
+          key: llama-cpp-python-0.3.35-cp312-win64-avx2-v1
+
+      - name: llama-cpp-python 빌드 (CPU, AVX2 기준 - 평가 PC 호환)
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $env:CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_OPENMP=OFF"
+          python -m pip wheel llama-cpp-python==0.3.35 --no-deps --no-binary llama-cpp-python -w wheels
+
+      - name: 의존성 설치
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+          python -m pip install --no-deps rapidocr==3.9.2
+          python -m pip install (Get-ChildItem wheels\*.whl).FullName
+
+      - name: 내장용 Chromium (Edge 를 쓸 수 없는 PC 대비)
+        shell: pwsh
+        run: python -m playwright install chromium-headless-shell
+
+      - name: 모델 캐시
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ hashFiles('packaging/download_models.py') }}-llm-${{ env.INCLUDE_LLM }}-${{ inputs.llm_url }}
+
+      - name: 모델 다운로드
+        shell: pwsh
+        run: |
+          $dl = @("--ocr")
+          if ($env:INCLUDE_LLM -eq "true") {
+            $dl += "--llm"
+            if ("${{ inputs.llm_url }}") { $dl += @("--llm-url", "${{ inputs.llm_url }}") }
+          }
+          python packaging\download_models.py @dl
+
+      - name: 단위 테스트 (Windows)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q -rs
+
+      - name: PyInstaller 빌드
+        run: python -m PyInstaller packaging\nuriguard.spec --noconfirm --clean
+
+      - name: 후처리 (모델·플러그인·예제·설명서·VC 런타임)
+        run: python packaging\postbuild.py
+
+      - name: 설치본 동작 확인 (명령줄)
+        shell: pwsh
+        run: |
+          $exe = "dist\NuriGuard\nuriguard-cli.exe"
+          & $exe --version; if ($LASTEXITCODE) { exit 1 }
+          & $exe plugins list; if ($LASTEXITCODE) { exit 1 }
+          & $exe diagnose --bench --no-llm; if ($LASTEXITCODE) { exit 1 }
+          & $exe evaluate dist\NuriGuard\samples\demo_dataset --no-llm --out-dir smoke_eval; if ($LASTEXITCODE) { exit 1 }
+          & $exe scan dist\NuriGuard\samples\demo_dataset\pages --no-llm --out smoke_scan.xlsx; if ($LASTEXITCODE) { exit 1 }
+          # sLLM 경로(별도 프로세스 + llama.cpp)가 설치본에서 동작하는지 초소형 모델로 확인
+          python -c "from tests.tiny_gguf import make_tiny_llama; make_tiny_llama('tiny_test.gguf')"
+          $out = & $exe diagnose --bench --model tiny_test.gguf | Out-String
+          Write-Host $out
+          if ($out -notmatch '"llm_ok": true') { Write-Error "설치본에서 sLLM 실행 실패"; exit 1 }
+
+      - name: 설치본 동작 확인 (사이트 점검 → result.json → 채점, Edge / 내장 Chromium / 정적 분석)
+        shell: pwsh
+        run: |
+          $exe = "dist\NuriGuard\nuriguard-cli.exe"
+          $site = Start-Process $exe -ArgumentList "testsite", "--port", "8765" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+          try {
+            foreach ($case in @(@("edge", "--engine", "browser", "--channel", "msedge"), @("static", "--engine", "static"))) {
+              $name = $case[0]
+              $cliArgs = @("audit", "http://127.0.0.1:8765/", "--out", "smoke_audit_$name", "--no-llm", "--no-deferred", "-q") + $case[1..($case.Length - 1)]
+              & $exe @cliArgs; if ($LASTEXITCODE) { Write-Error "점검 실패 ($name)"; exit 1 }
+              $out = & $exe score "smoke_audit_$name\result.json" test --base http://127.0.0.1:8765 | Out-String
+              Write-Host "[$name]"; Write-Host $out
+            }
+            # Edge(브라우저) 점검은 정답을 모두 찾고 오탐이 없어야 함
+            $edge = & $exe score smoke_audit_edge\result.json test --base http://127.0.0.1:8765 --json | ConvertFrom-Json
+            if ($edge.tp -ne $edge.answers -or $edge.fp -ne 0) { Write-Error "브라우저 점검 성능 이상: tp=$($edge.tp)/$($edge.answers) fp=$($edge.fp)"; exit 1 }
+            # 동봉한 Chromium 으로도 동작하는지
+            $shell = Get-ChildItem dist\NuriGuard\browser -Recurse -Filter chrome-headless-shell.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($shell) {
+              & $exe audit http://127.0.0.1:8765/ --out smoke_audit_bundled --no-llm --no-deferred -q --engine browser --browser $shell.FullName
+              if ($LASTEXITCODE) { Write-Error "내장 Chromium 점검 실패"; exit 1 }
+            }
+          } finally {
+            Stop-Process -Id $site.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: 설치본 동작 확인 (콘솔 없는 GUI 실행 파일에서 sLLM·OCR·브라우저)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\NuriGuard\NuriGuard.exe -ArgumentList "--selftest", "tiny_test.gguf", "selftest.json" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { Write-Error "GUI 실행 파일 자체 점검 실패 (코드 $($p.ExitCode))"; exit 1 }
+
+      - name: 설치본 동작 확인 (GUI 실행)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\NuriGuard\NuriGuard.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "GUI 가 바로 종료됨 (코드 $($p.ExitCode))"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Get-Content dist\NuriGuard\data\logs\nuriguard.log -ErrorAction SilentlyContinue | Select-Object -Last 20
+
+      - name: 설치 프로그램 만들기 (Inno Setup) + 포터블 zip
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $ver = (python -c "import nuriguard; print(nuriguard.__version__)").Trim()
+          $suffix = if ($env:INCLUDE_LLM -eq "true") { "" } else { "-lite" }
+          Remove-Item dist\NuriGuard\data\* -Recurse -Force -ErrorAction SilentlyContinue
+          & $iscc "/DAppVersion=$ver" "/DSuffix=$suffix" packaging\installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Compress-Archive -Path dist\NuriGuard -DestinationPath "installer_output\NuriGuard-portable-$ver$suffix.zip" -Force
+          Get-ChildItem installer_output | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NuriGuard-windows
+          path: installer_output/*
+          retention-days: 7
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-results
+          path: |
+            smoke_eval/
+            smoke_scan.xlsx
+            smoke_audit_*/
+            selftest.json
+          retention-days: 5
+
+      - name: 릴리스 첨부 (태그)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer_output/*
