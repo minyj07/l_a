@@ -52,6 +52,7 @@ SELECTORS_JS = """(ids) => {
 }"""
 
 STABLE_JS = """() => document.getElementsByTagName('*').length + ':' + (document.body ? document.body.innerText.length : 0)"""
+_COUNT_JS = """() => document.getElementsByTagName('*').length"""
 
 # 화면 아래쪽에 있어 지연 로딩(loading=lazy)되는 iframe·이미지를 바로 불러오게 함
 EAGER_JS = """() => {
@@ -71,6 +72,11 @@ _CLICK_BAD = (r"(삭제|탈퇴|로그아웃|log ?out|delete|remove|\bdel\(|추�
 # '더보기'·'이전 댓글' 처럼 같은 페이지에 내용을 더 불러오는 버튼 문구
 MORE_TEXT_RE = (r"(더\s*보기|더\s*불러오기|이전\s*댓글|지난\s*댓글|댓글\s*(보기|열기|펼치기|전체\s*보기|모두\s*보기)|"
                 r"답글\s*(\d+\s*개\s*)?(보기|열기)|\bmore\b)")
+# '더보기'라도 메뉴·사이트맵 펼치기처럼 댓글·목록을 불러오지 않는 버튼
+MORE_SKIP_RE = r"(메뉴|menu|사이트\s*맵|sitemap|바로\s*가기|언어|language|검색|search|전체\s*서비스|로그인|login)"
+# 머리말·메뉴·꼬리말 영역 (여기 있는 '더보기'는 메뉴 펼치기라 누르지 않음)
+GLOBAL_AREA_SEL = ('header, nav, footer, [role="navigation"], [role="banner"], [role="contentinfo"], '
+                   '#header, #footer, #gnb, #lnb, .header, .footer, .gnb, .lnb')
 # 주소 없이 스크립트로 넘기는 목록의 페이지 번호·다음/이전
 PAGE_TEXT_RE = (r"^(\d{1,4}|다음|이전|다음\s*페이지|이전\s*페이지|처음|맨\s*처음|마지막|맨\s*끝|"
                 r"next|prev|previous|first|last|[<>‹›«»]{1,2})$")
@@ -85,6 +91,7 @@ _OPEN_PATCH_JS = r"""
 DISCOVER_JS = r"""(opts) => {
   const bad = new RegExp(opts.bad, 'i');
   const more = new RegExp(opts.more, 'i');
+  const moreSkip = new RegExp(opts.moreSkip, 'i');
   const pageRe = new RegExp(opts.page, 'i');
   const skip = new Set(opts.skip || []);
   const done = window.__ngMoreDone;
@@ -119,7 +126,8 @@ DISCOVER_JS = r"""(opts) => {
     if (!text || text.length > 30 || bad.test(text)) continue;
     const paging = el.hasAttribute('data-page') || el.hasAttribute('data-pageno') || el.hasAttribute('data-page-no') ||
       !!(el.closest && el.closest('[class*="pag" i], [id*="pag" i]'));
-    if (!(more.test(text) || (paging && pageRe.test(text)))) continue;
+    const isMore = more.test(text) && !moreSkip.test(text) && !(el.closest && el.closest(opts.global));
+    if (!(isMore || (paging && pageRe.test(text)))) continue;
     const key = 'ui:' + here + '|' + text + '|' + (el.getAttribute('data-page') || el.getAttribute('href') || '');
     if (skip.has(key)) continue;
     push(el, key, text, 'ui');
@@ -171,6 +179,7 @@ HARVEST_END_JS = r"""() => {
 MORE_FIND_JS = r"""(opts) => {
   const more = new RegExp(opts.more, 'i');
   const bad = new RegExp(opts.bad, 'i');
+  const skipText = new RegExp(opts.skip, 'i');
   if (!window.__ngOld) {
     const all = document.getElementsByTagName('*');
     window.__ngOld = new WeakSet(all);
@@ -189,8 +198,9 @@ MORE_FIND_JS = r"""(opts) => {
     if (el.localName === 'button' && (el.type || '').toLowerCase() === 'submit' && el.form) continue;
     const text = ((el.localName === 'input' ? el.value : el.textContent) || el.getAttribute('title') ||
       el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 30 || !more.test(text) || bad.test(text)) continue;
+    if (!text || text.length > 30 || !more.test(text) || bad.test(text) || skipText.test(text)) continue;
     if (bad.test(el.getAttribute('onclick') || '')) continue;
+    if (el.closest && el.closest(opts.global)) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
     const c = getComputedStyle(el);
@@ -762,7 +772,8 @@ async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[s
         return []
     max_clicks = int(config.get("audit.max_clicks_per_page", 30))
     try:
-        cands = await page.evaluate(DISCOVER_JS, {"bad": _CLICK_BAD, "more": MORE_TEXT_RE, "page": PAGE_TEXT_RE,
+        cands = await page.evaluate(DISCOVER_JS, {"bad": _CLICK_BAD, "more": MORE_TEXT_RE, "moreSkip": MORE_SKIP_RE,
+                                                  "global": GLOBAL_AREA_SEL, "page": PAGE_TEXT_RE,
                                                   "max": max_clicks, "skip": list(clicked)[:3000]})
     except Exception:
         return []
@@ -833,7 +844,7 @@ async def expand_more(page: Any, config: Any) -> dict[str, Any] | None:
     max_clicks = int(config.get("audit.max_more_clicks", 5))
     if max_clicks <= 0:
         return None
-    opts = {"bad": _CLICK_BAD, "more": MORE_TEXT_RE}
+    opts = {"bad": _CLICK_BAD, "more": MORE_TEXT_RE, "skip": MORE_SKIP_RE, "global": GLOBAL_AREA_SEL}
     try:
         cands = await page.evaluate(MORE_FIND_JS, opts)
     except Exception:
@@ -854,16 +865,17 @@ async def expand_more(page: Any, config: Any) -> dict[str, Any] | None:
     try:
         await page.evaluate(HARVEST_START_JS)
         while cands and clicks < max_clicks and stale < 3:
-            before = await page.evaluate(STABLE_JS)
+            before = await page.evaluate(_COUNT_JS)
             await page.evaluate(MORE_CLICK_JS, cands[0]["k"])
             clicks += 1
             await asyncio.sleep(0.05)
             await settle(page, idle, 3000)
-            if await page.evaluate(STABLE_JS) != before:
+            if await page.evaluate(_COUNT_JS) > before:
+                # 요소가 늘었으면(댓글·목록이 붙음) 같은 버튼을 다시 눌러 다음 쪽도 불러옴
                 stale = 0
                 await page.evaluate(MORE_AGAIN_JS)
             else:
-                stale += 1
+                stale += 1  # 메뉴 펼치기 같은 버튼은 한 번만 누름
             cands = await page.evaluate(MORE_FIND_JS, opts)
         harvested = await page.evaluate(HARVEST_END_JS)
         stats = await page.evaluate(MORE_STATS_JS)
