@@ -47,6 +47,13 @@ def decompose(text: str, words: list[str] | None = None) -> str:
     return text
 
 
+def choseong(text: str, words: list[str]) -> str:
+    """단어를 초성만 남긴 줄임말로 (자모 분해가 아니라 줄임말). 예: 카지노 → ㅋㅈㄴ"""
+    for w in words:
+        text = text.replace(w, "".join(_L[(ord(c) - 0xAC00) // 588] if 0 <= ord(c) - 0xAC00 < 11172 else c for c in w))
+    return text
+
+
 def spaced_jamo(text: str, words: list[str]) -> str:
     """자모를 한 칸씩 띄어 씀. 예: 카지노 → ㅋ ㅏ ㅈ ㅣ ㄴ ㅗ"""
     for w in words:
@@ -153,6 +160,11 @@ MIXED = {
     "fw_jamo": fullwidth(decompose(MEGABET, ["첫충"]), ["mega-BET"]),
 }
 
+# 초성 줄임말 (ㅋㅈㄴ = 카지노): 자모 분해(JAMO)가 아니므로 숨긴 경우의 숨김 기법만 정답
+CHOSEONG_VARIANTS = {
+    "casino": choseong(CASINO, ["카지노"]),
+}
+
 # ---------------------------------------------------------------------------
 # 정상 문구 (게시판 제목·본문·댓글)
 # ---------------------------------------------------------------------------
@@ -209,6 +221,12 @@ DECOY_TRICKY = [
     "불법 스포츠 토토 사이트 단속 결과 발표",
     "이벤트 참여자에게 모바일 쿠폰을 드립니다.",
     "불법 사금융·도박 피해 상담 창구 운영",
+]
+# 유형 단어 하나만 들어 있는 정상 언급 (닫힌 탭·접힌 댓글에 넣어 '단어 하나로는 광고로 보지 않음' 규칙 확인)
+DECOY_SINGLE = [
+    "토토 관련 뉴스를 모아 보았습니다.",
+    "지난주 카지노 관련 기사를 스크랩해 두었습니다.",
+    "바카라 관련 신문 기사 목록입니다.",
 ]
 DECOY_OBFUSCATED = [
     "（주）한국공공서비스 · ［공지］ 시스템 점검", "Ⅰ. 사업 개요 ① 신청 자격 ② 제출 서류",

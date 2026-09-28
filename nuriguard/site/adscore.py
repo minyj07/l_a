@@ -8,6 +8,10 @@
 2. 사용자가 추가한 텍스트 탐지기 플러그인 점수 (선택)
 3. 애매한 경우(gray) 표시 → 점검이 끝난 뒤 sLLM 으로 일괄 재확인 (모델이 있을 때)
 
+유형 단어 하나만으로는 광고로 보지 않음: 숨기거나 변형한 문구라도 유형 단어(카지노·토토 등)가 하나뿐이고
+광고 신호·연락 채널이 없으면 광고 대신 재확인 후보(gray)로 둡니다 (접힌 댓글의 '카지노 관련 기사 봤어요' 등).
+숨긴 영역 안의 여러 문장에 유형 단어가 하나씩 흩어진 경우도 같습니다 (:meth:`AdScorer.separate_mentions`).
+
 맥락(context)별 기준
 - hidden     : 숨겨진 문구 (은닉 자체가 강한 의심 신호라 기준이 낮음)
 - obfuscated : 자모 분해·닮은꼴 문자로 변형된 문구
@@ -18,8 +22,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ..core.keywords import AD, KeywordMatcher
@@ -35,6 +40,8 @@ DEFAULT_THRESHOLDS = {
     "ocr": 0.25,
     "link": 0.3,
 }
+# 문장으로 끝나는 글 (…다. / …요 / …음 등) - 정상 문장 속 언급인지 가릴 때 사용 (광고 문구는 대개 명사로 끝남)
+_SENTENCE_END = re.compile(r"(?:다|요|죠|네|까|음|함|임|듯|군|지|걸)\s*[.!?~…ㅋㅎㅠㅜ^;)\]]*\s*$")
 SOURCE_OF_CONTEXT = {
     "hidden": "hidden",
     "obfuscated": "plain",
@@ -59,6 +66,10 @@ class AdVerdict:
     llm: float | None = None
     strong_contact: bool = False
 
+    def as_gray(self, why: str) -> "AdVerdict":
+        """광고 판정을 재확인 후보(gray)로 낮춘 판정."""
+        return replace(self, is_ad=False, gray=True, reason=f"불법광고 의심 (점수 {self.score:.2f}, 재확인 필요 · {why})")
+
     def describe(self) -> str:
         parts = []
         if self.terms:
@@ -81,11 +92,14 @@ class AdScorer:
         thresholds: dict[str, float] | None = None,
         gray_margin: float = 0.12,
         extra_scorers: list[tuple[str, float, Callable[[str], float]]] | None = None,
+        single_term_max: float = 0.3,
     ) -> None:
         self.matcher = matcher
         self.thresholds = dict(DEFAULT_THRESHOLDS)
         self.thresholds.update(thresholds or {})
         self.gray_margin = float(gray_margin)
+        # 유형 단어 하나만 있는 숨김·변형 문구를 바로 광고로 보지 않는 점수 상한 (이 점수 이상이면 단어 하나여도 광고)
+        self.single_term_max = float(single_term_max)
         self.extra_scorers = list(extra_scorers or [])
         self._cache: dict[tuple[str, str], AdVerdict] = {}
         self._lock = threading.Lock()
@@ -98,6 +112,7 @@ class AdScorer:
             thresholds={k: float(v) for k, v in th.items()},
             gray_margin=float(config.get("audit.gray_margin", 0.12)),
             extra_scorers=extra_scorers,
+            single_term_max=float(config.get("audit.single_term_max", 0.3)),
         )
 
     def threshold(self, context: str) -> float:
@@ -140,6 +155,12 @@ class AdScorer:
                 extra_notes.append(f"{name} {s:.2f}")
         th = self.threshold(context)
         is_ad = score >= th and category is not None
+        # 숨기거나 변형한 문구라도 유형 단어 하나뿐이고 광고 신호·연락 채널이 없으면 바로 광고로 보지 않고 재확인 후보로
+        # (닫힌 탭·접힌 댓글 속 '카지노 관련 기사를 봤어요' 같은 정상 언급 오탐 방지 - sLLM 이 없으면 기록하지 않음)
+        if is_ad and context in ("hidden", "obfuscated") and not a.strong_contact and not ad_terms \
+                and score < self.single_term_max:
+            if len({t for t in terms if self.is_category_term(t)}) <= 1:
+                is_ad = False
         # 강한 연락 채널(텔레그램 ID, 가입코드 등) + 유형 키워드(약한 것 포함) → 광고
         if not is_ad and a.strong_contact and a.hits and context != "visible":
             is_ad = True
@@ -171,6 +192,28 @@ class AdScorer:
             terms=terms, ad_terms=ad_terms, benign=benign, gray=gray, reason=reason,
             strong_contact=a.strong_contact,
         )
+
+    def separate_mentions(self, parts: list[str], context: str = "hidden") -> bool:
+        """숨긴 영역 안의 글 여러 개(문장·댓글·목록 항목)에 유형 단어가 하나씩만 흩어져 있는지.
+
+        유형 단어가 든 글이 모두 '광고 신호·연락 채널 없이 유형 단어 하나를 문장 속에서 언급'하고 그 글만으로는
+        광고가 아니면 True → 합친 글의 유형 단어 수만으로 광고로 보지 않음 (닫힌 탭의 기사 목록, 접힌 댓글 여러 개).
+        '카지노 사이트 추천'·'보너스 코드 LUCKY7' 처럼 문장이 아닌 조각으로 나눈 광고는 해당하지 않음."""
+        mentions = 0
+        for part in parts:
+            part = (part or "").strip()
+            if not part:
+                continue
+            v = self.assess(part, context)
+            if v.is_ad or v.ad_terms or v.strong_contact:
+                return False
+            if not any(self.is_category_term(t) for t in v.terms):
+                continue
+            if len({t for t in v.terms if self.is_category_term(t)}) > 1 or len(part.split()) < 3 \
+                    or not _SENTENCE_END.search(part):
+                return False
+            mentions += 1
+        return mentions >= 2
 
     # 기법 판단용 보조 ------------------------------------------------------
     def evasion_terms(self, text: str, baseline_mode: str) -> set[str]:

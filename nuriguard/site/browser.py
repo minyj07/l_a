@@ -328,6 +328,123 @@ MORE_STATS_JS = r"""() => {
   return { added: added, removed: old ? Math.max(0, (window.__ngOldCount || 0) - (all.length - added)) : 0 };
 }"""
 
+# 스크롤에 반응하는 페이지인지 기록 (무한 스크롤·IntersectionObserver 지연 불러오기) - 점검 탭에만 넣음
+# (Proxy 로 감싸 생성자·상속·instanceof 동작은 그대로)
+LAZY_HOOK_JS = r"""(() => {
+  try {
+    if (window.__ngLazyHook) return;
+    window.__ngLazyHook = 1;
+    const IO = window.IntersectionObserver;
+    if (IO) {
+      window.IntersectionObserver = new Proxy(IO, {
+        construct(t, args, nt) { window.__ngIO = (window.__ngIO || 0) + 1; return Reflect.construct(t, args, nt); },
+      });
+    }
+    const proto = EventTarget.prototype;
+    proto.addEventListener = new Proxy(proto.addEventListener, {
+      apply(t, self, args) {
+        if (args[0] === 'scroll' && (self === window || self === document || self === document.documentElement || self === document.body)) window.__ngScroll = 1;
+        return Reflect.apply(t, self, args);
+      },
+    });
+  } catch (e) { /* ignore */ }
+})();"""
+
+# 스크롤에 반응하는 긴 페이지만 from 위치부터 한 화면씩 내려 봄 (최대 max 화면 + 맨 아래). 맨 위로 되돌리는 것은 따로 함
+SCROLL_LOAD_JS = r"""async (o) => {
+  const reactive = (window.__ngIO || 0) > 0 || !!window.__ngScroll || !!window.onscroll || !!document.onscroll;
+  const H = () => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
+  const vh = window.innerHeight || 800;
+  const h0 = H();
+  if (!reactive || h0 <= vh * 1.2) return { scrolled: false, h0: h0, h: h0, y: 0 };
+  const pause = () => new Promise((r) => setTimeout(r, o.pause));
+  // 화면을 두 번 그릴 때까지 (IntersectionObserver 는 화면을 그릴 때 보임·안 보임 변화를 알림)
+  const frames = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 200))]);
+  let y = o.from || 0, steps = 0, grow = 0, h = h0;
+  // 이어서 내릴 때는 지난번 끝 위치(늘어난 뒤라 목록 끝 표시가 안 보이는 곳)를 먼저 그려 '안 보임'을 알림
+  if (y > 0) { window.scrollTo(0, y); await frames(); }
+  while (steps < o.max && y + vh < h) {
+    y += vh;
+    window.scrollTo(0, y);
+    steps++;
+    await pause();
+    const h2 = H();
+    if (h2 > h) { h = h2; if (++grow >= o.maxGrow) break; }
+  }
+  if (y + vh < h) { window.scrollTo(0, h); steps++; await pause(); }
+  // 끝에 닿은 뒤 페이지가 반응(다음 글 요청)할 시간
+  await frames();
+  await new Promise((r) => setTimeout(r, o.react));
+  h = Math.max(h, H());
+  const y1 = window.scrollY || 0;
+  // end: 끝까지 내려 봤는지 (내리는 동안 늘어난 부분이 남았으면 false → 다음 번에 이어서)
+  return { scrolled: true, steps: steps, h0: h0, h: h, y: y1, end: y1 + vh >= h - 2 };
+}"""
+PAGE_HEIGHT_JS = "() => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)"
+
+# 글자가 다른 요소(불투명한 상자·이미지) 뒤에 가려졌는지: 글자 가운데 몇 곳에서 맨 위에 그려진 요소를 확인.
+# 화면에 고정된(fixed) 요소는 레이어 팝업·머리말이라 가림으로 보지 않음.
+OCCLUDE_JS = r"""(ids) => {
+  const g = window.__ngx;
+  const out = {};
+  if (!g) return out;
+  const alpha = (s) => {
+    const m = (s || '').match(/rgba?\(\s*[\d.]+[,\s]+[\d.]+[,\s]+[\d.]+(?:\s*[,/]\s*([\d.]+%?))?\s*\)/);
+    if (!m) return 0;
+    return m[1] === undefined ? 1 : (m[1].endsWith('%') ? parseFloat(m[1]) / 100 : parseFloat(m[1]));
+  };
+  const fixedUp = (e) => {
+    for (let a = e, k = 0; a && a.nodeType === 1 && k < 12; a = a.parentElement, k++) {
+      const p = getComputedStyle(a).position;
+      if (p === 'fixed' || p === 'sticky') return true;
+    }
+    return false;
+  };
+  const opaque = (e) => {
+    const c = getComputedStyle(e);
+    if (parseFloat(c.opacity) < 0.9 || c.visibility !== 'visible') return false;
+    if (/^(img|video|canvas|iframe|object|embed|svg|picture)$/.test(e.localName)) return true;
+    if (c.backgroundImage && c.backgroundImage !== 'none') return true;
+    return alpha(c.backgroundColor) >= 0.9;
+  };
+  const sx0 = window.scrollX, sy0 = window.scrollY;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  try {
+    for (const i of ids) {
+      const el = g.elems[i];
+      if (!el || !el.isConnected) continue;
+      const rng = document.createRange();
+      const pts = [];
+      for (const n of el.childNodes) {
+        if (n.nodeType !== 3 || !n.nodeValue.trim()) continue;
+        rng.selectNodeContents(n);
+        for (const b of rng.getClientRects()) {
+          if (b.width > 2 && b.height > 2) pts.push([b.left + window.scrollX + b.width / 2, b.top + window.scrollY + b.height / 2]);
+        }
+      }
+      if (!pts.length) continue;
+      const sample = pts.length <= 3 ? pts : [pts[0], pts[Math.floor(pts.length / 2)], pts[pts.length - 1]];
+      let covered = 0, by = null;
+      for (const pt of sample) {
+        window.scrollTo(Math.max(0, pt[0] - vw / 2), Math.max(0, pt[1] - vh / 2));
+        const x = pt[0] - window.scrollX, y = pt[1] - window.scrollY;
+        if (x < 0 || y < 0 || x >= vw || y >= vh) break;
+        const stack = document.elementsFromPoint(x, y);
+        const k = stack.findIndex((e) => e === el || el.contains(e));
+        if (k <= 0) break;  // 맨 위에 보이거나(0) 찾을 수 없음(-1)
+        const top = stack.slice(0, k).find((e) => !el.contains(e) && opaque(e) && !fixedUp(e));
+        if (!top) break;
+        covered++;
+        by = by || top;
+      }
+      if (by && covered === sample.length) out[i] = g.selectorFor(by);
+    }
+  } finally {
+    window.scrollTo(sx0, sy0);
+  }
+  return out;
+}"""
+
 BLOCKED_URL_PATTERNS = ["*.woff", "*.woff2", "*.ttf", "*.otf", "*.eot", "*.mp4", "*.webm", "*.mp3", "*.m4a",
                         "*.avi", "*.mov", "*.wmv", "*.flv", "*.ogg", "*.wav"]
 
@@ -469,6 +586,12 @@ class BrowserSession:
         self.viewport = {"width": 1920, "height": 1080}
         self._init_js = ""
         self._our_pages: set[Any] = set()
+        # 창을 숨긴 브라우저에서는 점검 탭마다 창을 따로 엶: 한 창의 뒤쪽 탭은 화면 그리기가 1초에 한 번 꼴로 느려져
+        # IntersectionObserver·스크롤 이벤트(무한 스크롤·지연 불러오기)가 늦거나 빠짐
+        self._win_lock: asyncio.Lock | None = None
+        self._win_cdp: Any = None
+        self._win_ctx_id: str | None = None
+        self._win_off = False
 
     async def start(self) -> None:
         if not playwright_available():
@@ -535,9 +658,53 @@ class BrowserSession:
         except Exception:
             pass
 
+    async def _page_in_own_window(self) -> Any | None:
+        """같은 브라우저 컨텍스트(쿠키 공유)에 창을 하나 더 열어 그 탭을 돌려줌. 첫 탭은 컨텍스트의 첫 창 그대로.
+        실패하면 None (보통 탭으로 엶)."""
+        if self._win_off:
+            return None
+        if self._win_lock is None:
+            self._win_lock = asyncio.Lock()
+        async with self._win_lock:
+            try:
+                if self._win_ctx_id is None:
+                    if not self.context.pages:
+                        return await self.context.new_page()   # 첫 탭 (첫 창)
+                    probe = await self.context.new_cdp_session(self.context.pages[0])
+                    self._win_ctx_id = (await probe.send("Target.getTargetInfo"))["targetInfo"]["browserContextId"]
+                    await probe.detach()
+                    self._win_cdp = await self.browser.new_browser_cdp_session()
+                known = set(self.context.pages)
+                res = await self._win_cdp.send("Target.createTarget", {"url": "about:blank", "newWindow": True,
+                                                                        "browserContextId": self._win_ctx_id})
+                target = res.get("targetId")
+                for _ in range(200):
+                    for pg in self.context.pages:
+                        if pg in known:
+                            continue
+                        known.add(pg)
+                        try:
+                            cdp = await self.context.new_cdp_session(pg)
+                            info = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+                            await cdp.detach()
+                        except Exception:
+                            continue
+                        if info.get("targetId") == target:
+                            return pg
+                    await asyncio.sleep(0.02)
+                raise RuntimeError("새 창의 탭을 찾지 못함")
+            except Exception as exc:
+                log.debug("탭을 새 창으로 열지 못해 같은 창의 탭으로 엶: %s", exc)
+                self._win_off = True
+                return None
+
     async def new_page(self, plain: bool = False) -> Any:
         """점검용 탭. ``plain`` 이면 사용자가 직접 쓰는 탭 (점검 도구의 스크립트·차단 규칙·대화상자 처리 없음)."""
-        page = await self.context.new_page()
+        page = None
+        if self.headless and not plain:
+            page = await self._page_in_own_window()
+        if page is None:
+            page = await self.context.new_page()
         self._our_pages.add(page)
         page._ng_net = NetTracker(page)  # type: ignore[attr-defined]
         page._ng_crashed = False  # type: ignore[attr-defined]
@@ -554,11 +721,13 @@ class BrowserSession:
                 await page.set_viewport_size(self.viewport)
             except Exception:
                 pass
-        if self._init_js:
+        for js in (self._init_js, LAZY_HOOK_JS if self.config.get("audit.scroll_load", True) else ""):
+            if not js:
+                continue
             try:
-                await page.add_init_script(self._init_js)
+                await page.add_init_script(js)
             except Exception as exc:  # pragma: no cover
-                log.debug("타이머 기록 스크립트 등록 실패: %s", exc)
+                log.debug("점검용 스크립트 등록 실패: %s", exc)
         page.on("dialog", lambda d: asyncio.ensure_future(self._dismiss(d)))
         # 페이지가 연 새 창(팝업)은 바로 닫음
         page.on("popup", lambda p: asyncio.ensure_future(self._close_quiet(p)))
@@ -762,6 +931,38 @@ async def wait_challenge(page: Any, seconds: float, stop: Callable[[], bool] | N
         await asyncio.sleep(poll)
 
 
+async def scroll_load(page: Any, config: Any, idle_ms: int, settle_ms: int) -> None:
+    """스크롤해야 불러오는 내용(무한 스크롤·지연 불러오기): 스크롤에 반응하는 긴 페이지만 한 화면씩 내려 보고,
+    새로 요청했거나 페이지가 길어졌으면 안정될 때까지 기다린 뒤 늘어난 부분을 이어서 내림 (최대 scroll_rounds 번)."""
+    tracker = getattr(page, "_ng_net", None)
+    rounds = max(1, int(config.get("audit.scroll_rounds", 3)))
+    opts = {"max": int(config.get("audit.scroll_max_steps", 12)), "pause": 40, "maxGrow": 5, "react": 100, "from": 0}
+    scrolled = False
+    try:
+        for _ in range(rounds):
+            t0 = time.monotonic()
+            info = await page.evaluate(SCROLL_LOAD_JS, opts)
+            if not info or not info.get("scrolled"):
+                break
+            scrolled = True
+            h = float(info.get("h") or 0)
+            grew = h > float(info.get("h0") or 0)
+            if not (grew or (tracker is not None and (tracker.busy() or tracker.last > t0))):
+                break
+            await settle(page, idle_ms, settle_ms)
+            if float(await page.evaluate(PAGE_HEIGHT_JS) or 0) <= h and info.get("end", True):
+                break  # 끝까지 내려 봤고 기다리는 동안 더 길어지지 않음 → 더 불러올 내용 없음
+            opts["from"] = int(info.get("y") or 0)
+    except Exception as exc:
+        log.debug("스크롤 불러오기 실패: %s", exc)
+    finally:
+        if scrolled:
+            try:
+                await page.evaluate("() => window.scrollTo(0, 0)")
+            except Exception:
+                pass
+
+
 async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referrer: str = "",
                         challenge_wait: float | None = None) -> PageSnapshot:
     """URL 을 열어 모든 프레임의 요소 정보를 추출.
@@ -803,7 +1004,11 @@ async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referr
                     pass
                 return snap
             snap.challenge_passed = "auto"
-    await settle(page, int(float(config.get("audit.idle_ms", 200))), int(float(config.get("audit.settle_max_sec", 4)) * 1000))
+    idle_ms = int(float(config.get("audit.idle_ms", 200)))
+    settle_ms = int(float(config.get("audit.settle_max_sec", 4)) * 1000)
+    await settle(page, idle_ms, settle_ms)
+    if config.get("audit.scroll_load", True):
+        await scroll_load(page, config, idle_ms, settle_ms)
     snap.url = strip_fragment(page.url or url)
     try:
         snap.title = await page.title()
@@ -891,7 +1096,7 @@ def frame_from_js(index: int, data: dict[str, Any], prefix: str, depth: int) -> 
         except (KeyError, TypeError, ValueError):
             continue
         fs.elements[rec.i] = rec
-    for key in ("links", "images", "iframes", "comments", "pseudo", "attrs", "meta", "scripts"):
+    for key in ("links", "images", "iframes", "comments", "pseudo", "attrs", "meta", "scripts", "noscript"):
         setattr(fs, key, list(data.get(key) or []))
     fs.parents = [int(p) if p is not None else -1 for p in (data.get("parents") or [])]
     fs.tags = [str(t) for t in (data.get("tags") or [])]
@@ -900,6 +1105,19 @@ def frame_from_js(index: int, data: dict[str, Any], prefix: str, depth: int) -> 
     fs.truncated = bool(data.get("truncated"))
     fs.extract_ms = int(data.get("ms") or 0)
     return fs
+
+
+async def occluded_elements(frame: FrameSnapshot, ids: list[int]) -> dict[int, str]:
+    """다른 요소 뒤에 가려진 글 요소 → {요소 인덱스: 가린 요소 선택자}."""
+    pw_frame = getattr(frame, "_pw_frame", None)
+    if pw_frame is None or not ids:
+        return {}
+    try:
+        res = await pw_frame.evaluate(OCCLUDE_JS, ids)
+    except Exception as exc:
+        log.debug("겹침 확인 실패: %s", exc)
+        return {}
+    return {int(k): str(v) for k, v in (res or {}).items() if v}
 
 
 async def resolve_selectors(frame: FrameSnapshot, ids: list[int]) -> dict[int, str]:

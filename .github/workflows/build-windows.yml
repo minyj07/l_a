@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       release_tag:
-        description: "릴리스 태그 (예: v0.3.1, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
+        description: "릴리스 태그 (예: v0.3.2, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
         type: string
         default: ""
   push:

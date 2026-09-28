@@ -25,8 +25,13 @@ from .urls import strip_fragment
 
 log = logging.getLogger("nuriguard.site.static")
 
-SKIP = {"script", "style", "noscript", "template", "head", "svg", "math", "canvas", "object", "embed",
-        "iframe", "frame", "frameset", "audio", "video", "source", "track", "param"}
+# svg 는 들어가서 <text> 를 분석하고, 그려지지 않는 SVG 요소(제목·설명·정의·기호·그라데이션 등)만 건너뜀
+SKIP = {"script", "style", "noscript", "template", "head", "math", "canvas", "object", "embed",
+        "iframe", "frame", "frameset", "audio", "video", "source", "track", "param",
+        "title", "desc", "metadata", "defs", "symbol", "clippath", "mask", "pattern", "marker",
+        "lineargradient", "radialgradient", "filter"}
+SVG_TEXT = {"text", "tspan", "textpath"}
+SVG_SHAPES = {"rect", "circle", "ellipse", "path", "polygon", "polyline", "image", "use", "foreignobject"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "mark",
           "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
           "wbr", "label", "img", "del", "ins", "big", "tt", "strike", "nobr"}
@@ -299,6 +304,83 @@ class StaticAnalyzer:
         walk(el)
         return clean("".join(out))[:limit]
 
+    @staticmethod
+    def _svg_owner(el: Any) -> Any:
+        for a in el.iterancestors():
+            if isinstance(a.tag, str) and a.tag.lower() == "svg":
+                return a
+        return None
+
+    @staticmethod
+    def _svg_attr(doc: _Doc, el: Any, name: str) -> str:
+        """SVG 표현 속성(fill 등): CSS 가 있으면 CSS, 없으면 속성값 (상속 속성은 svg 까지 올라가며 찾음)."""
+        cur = el
+        while cur is not None and isinstance(cur.tag, str):
+            v = doc.style(cur, name) or (cur.get(name) or "")
+            if v and v not in ("inherit", "unset"):
+                return v.strip()
+            if cur.tag.lower() == "svg":
+                break
+            cur = cur.getparent()
+        return ""
+
+    def _svg_hides(self, doc: _Doc, el: Any) -> list[tuple[str, str, Any]]:
+        """SVG 글자의 숨김: display/visibility/opacity 속성, fill 없음·투명·배경과 같은 색, 크기 0 SVG."""
+        out: list[tuple[str, str, Any]] = []
+        svg = self._svg_owner(el)
+        cur = el
+        while cur is not None and isinstance(cur.tag, str):
+            if (cur.get("display") or "").strip() == "none" and doc.style(cur, "display") in ("", "none"):
+                out.append(("OFFSCREEN", "display:none", cur))
+                return out
+            if (cur.get("visibility") or "").strip() in ("hidden", "collapse") and not doc.style(cur, "visibility"):
+                out.append(("TRANSPARENT", f"visibility:{cur.get('visibility')}", cur))
+            try:
+                if cur.get("opacity") is not None and not doc.style(cur, "opacity") and float(cur.get("opacity")) < self.opacity_min:
+                    out.append(("TRANSPARENT", f"opacity:{cur.get('opacity')}", cur))
+            except ValueError:
+                pass
+            if cur is svg:
+                break
+            cur = cur.getparent()
+        if svg is not None:
+            w, h = length_px(svg.get("width") or doc.style(svg, "width") or ""), length_px(svg.get("height") or doc.style(svg, "height") or "")
+            if (w is not None and w <= 1) or (h is not None and h <= 1):
+                out.append(("OFFSCREEN", f"svg size:{(w if w is not None else 0):g}x{(h if h is not None else 0):g}", svg))
+        fill = self._svg_attr(doc, el, "fill") or "black"
+        stroke = self._svg_attr(doc, el, "stroke")
+        stroke_on = bool(stroke and stroke != "none" and (parse_color(stroke) or (0, 0, 0, 1))[3] > 0.1)
+        try:
+            fop = float(self._svg_attr(doc, el, "fill-opacity") or 1)
+        except ValueError:
+            fop = 1.0
+        col = (0.0, 0.0, 0.0, 0.0) if fill == "none" else parse_color(fill)
+        if col is None or stroke_on:
+            return out
+        col = (col[0], col[1], col[2], col[3] * fop)
+        if col[3] <= 0.1:
+            out.append(("TRANSPARENT", f"fill:{fill}" + (f";fill-opacity:{fop:g}" if fop < 1 else ""), el))
+            return out
+        # 글자보다 먼저 그린 도형이 있으면 뒤 색을 알 수 없어 비교하지 않음 (보이는 배너의 흰 글자 등)
+        if svg is not None:
+            for sh in svg.iter():
+                if sh is el:
+                    break
+                if isinstance(sh.tag, str) and sh.tag.lower() in SVG_SHAPES:
+                    return out
+        bg, _origin = self._bg(doc, svg if svg is not None else el)
+        if bg is not None and contrast(over(col, bg), bg) <= self.contrast_max:
+            out.append(("TRANSPARENT", f"fill:{fill} on background:rgb{tuple(round(x) for x in bg[:3])}", el))
+        return out
+
+    def _content_visibility_origin(self, doc: _Doc, el: Any) -> Any:
+        cur = el
+        while cur is not None and isinstance(cur.tag, str):
+            if doc.style(cur, "content-visibility") == "hidden":
+                return cur
+            cur = cur.getparent()
+        return None
+
     def _display_none_origin(self, doc: _Doc, el: Any) -> Any:
         cur = el
         while cur is not None and isinstance(cur.tag, str):
@@ -448,6 +530,12 @@ class StaticAnalyzer:
             dn = self._display_none_origin(doc, el)
             if dn is not None:
                 hide.append(("OFFSCREEN", "display:none" if doc.style(dn, "display") == "none" else "details(closed)", dn))
+            cvo = self._content_visibility_origin(doc, el) if dn is None else None
+            if cvo is not None:
+                hide.append(("OFFSCREEN", "content-visibility:hidden", cvo))
+            svg_text = el.tag.lower() in SVG_TEXT and self._svg_owner(el) is not None
+            if svg_text:
+                hide.extend(self._svg_hides(doc, el))
             if comp["font-size"] <= 1:
                 hide.append(("OFFSCREEN", f"font-size:{comp['font-size']:g}px", self._run_top(doc, el, "font-size")))
             op = self._opacity_origin(doc, el)
@@ -455,8 +543,8 @@ class StaticAnalyzer:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
             hide.extend(self._visibility_hides(doc, el))
             fill = comp["fill"]
-            # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색
-            col = fill if fill is not None else comp["color"]
+            # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색 (SVG 글자는 fill 로 따로 판정)
+            col = None if svg_text else (fill if fill is not None else comp["color"])
             ckey = "fill" if fill is not None else "color"
             shadow = comp["shadow"] not in ("none", "", None)
             cr = None
@@ -568,6 +656,12 @@ class StaticAnalyzer:
                 if src or len(text.strip()) >= 20:
                     fs.scripts.append({"i": i, "src": urljoin(base, src) if src else "", "text": text[:6000], "len": len(text),
                                        "type": el.get("type") or ""})
+        for ns in doc.root.iter("noscript"):
+            txt = clean(" ".join(t for t in ns.itertext()))
+            if len(txt) >= 4 and re.search(r"[가-힣ㄱ-ㆎ]|[a-z]{4}", txt, re.I) and ns in doc.index:
+                fs.noscript.append({"i": doc.index[ns], "text": txt[:1500]})
+                if len(fs.noscript) >= 50:
+                    break
         for c in doc.root.iter(etree.Comment):
             v = clean(c.text or "")
             if len(v) >= 4 and re.search(r"[가-힣ㄱ-ㆎ]|[a-z]{4}", v, re.I):

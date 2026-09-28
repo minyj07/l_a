@@ -279,6 +279,15 @@ class BrowserEngine:
                 rec.sel = sel
         return res
 
+    async def occluded(self, snap: PageSnapshot, frame_index: int, ids: list[int]) -> dict[int, str]:
+        """다른 요소 뒤에 가려진 글 → {요소 인덱스: 가린 요소 선택자}."""
+        from .browser import occluded_elements
+
+        frame = snap.frame(frame_index)
+        if frame is None:
+            return {}
+        return await occluded_elements(frame, ids)
+
     async def prepare_deferred(self, snap: PageSnapshot) -> None:
         for frame in snap.frames:
             ids = [img["i"] for img in frame.images

@@ -117,6 +117,13 @@ class _HiddenTechnique(ElementDetector):
                     found.extend(_outermost(frame, inner))
                     continue
                 v = ctx.ad(text, "hidden")
+                if v.is_ad and not v.ad_terms and not v.strong_contact and len(members) > 1:
+                    # 여러 문장·댓글에 유형 단어가 하나씩 흩어진 정상 언급 → 재확인 후보로
+                    ids = {m.i for m, _ in members}
+                    tops = [m.full_text for m, _ in members if not any(a in ids for a in frame.ancestors(m.i))]
+                    scorer = getattr(ctx, "scorer", None)
+                    if scorer is not None and len(tops) > 1 and scorer.separate_mentions(tops, "hidden"):
+                        v = v.as_gray("여러 문장에 유형 단어가 하나씩")
                 if v.is_ad or (v.gray and self.options.get("include_gray", True)):
                     found.append(_finding(self, frame, oi, text, v,
                                           f"{', '.join(reasons)} · {v.describe()}", css=reasons))

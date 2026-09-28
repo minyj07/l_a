@@ -24,11 +24,19 @@
   const LOWCON_MAX = opts.lowContrastMax == null ? 1.4 : opts.lowContrastMax;
   const VIS_AS = (opts.visibilityAs || 'TRANSPARENT').toUpperCase();
   const vw = w.innerWidth || 1920, vh = w.innerHeight || 1080;
+  // 문서(프레임) 자체가 그려지는지 - 숨긴 iframe 안 문서는 전체가 안 그려지므로 요소별 '그려지지 않음' 안전망을 쓰지 않음
+  // (iframe 이 숨겨진 것은 iframe 요소 쪽에서 판정)
+  let frameRendered = w.innerWidth > 0 && w.innerHeight > 0;
+  try { if (frameRendered && typeof root.checkVisibility === 'function') frameRendered = root.checkVisibility(); } catch (e) { /* ignore */ }
   const sx = w.scrollX || 0, sy = w.scrollY || 0;
   const docW = Math.max(root.scrollWidth || 0, body ? body.scrollWidth : 0, vw);
   const docH = Math.max(root.scrollHeight || 0, body ? body.scrollHeight : 0, vh);
-  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'svg', 'math', 'canvas',
-    'object', 'embed', 'iframe', 'frame', 'frameset', 'audio', 'video', 'source', 'track', 'param']);
+  // svg 는 들어가서 <text> 를 분석하고, 그려지지 않는 SVG 요소(제목·설명·정의·기호·그라데이션 등)만 건너뜀
+  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'math', 'canvas',
+    'object', 'embed', 'iframe', 'frame', 'frameset', 'audio', 'video', 'source', 'track', 'param',
+    'title', 'desc', 'metadata', 'defs', 'symbol', 'clipPath', 'clippath', 'mask', 'pattern', 'marker',
+    'linearGradient', 'lineargradient', 'radialGradient', 'radialgradient', 'filter']);
+  const isSvgEl = (el) => typeof SVGElement !== 'undefined' && el instanceof SVGElement;
   // 의심 문자: 키릴/그리스/전각·반각/한글 자모/수학 영숫자/원문자/폭 0·방향 제어/결합 부호/소형 대문자 등
   const SUSP = new RegExp("[\\u0300-\\u036f\\u0370-\\u03ff\\u0400-\\u052f\\u1100-\\u11ff\\u1d00-\\u1dbf\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2070-\\u209f\\u2100-\\u218f\\u2460-\\u24ff\\u2e80-\\u2eff\\u3000\\u3130-\\u318f\\u3200-\\u32ff\\ua960-\\ua97f\\ud7b0-\\ud7ff\\ufe00-\\ufe0f\\ufe30-\\ufe4f\\ufeff\\uff00-\\uffef\\u00ad]|\\ud835[\\udc00-\\udfff]|\\ud83c[\\udd00-\\uddff]|[a-z][0-9]+[a-z]", "i");
   const clean = (s) => (s || '').replace(/[ \t\n\r\f]+/g, ' ').trim();
@@ -320,7 +328,45 @@
       rng.selectNodeContents(n);
       for (const b of rng.getClientRects()) out.push([b.left + sx, b.top + sy, b.width, b.height]);
     }
+    // SVG 글자는 범위 사각형을 주지 않는 경우가 있어 요소 상자로 대신함
+    if (!out.length && isSvgEl(el)) { const r = rectOf(el); if (r[2] > 0 || r[3] > 0) out.push(r); }
     return out;
+  };
+  // content-visibility:hidden (내용을 그리지 않음 - display:none 과 같은 효과)
+  const cvMap = new Map();
+  const cvOrigin = (el) => {
+    if (!el || el.nodeType !== 1 || el === root) return null;
+    if (cvMap.has(el)) return cvMap.get(el);
+    const r = cs(el).contentVisibility === 'hidden' ? el : cvOrigin(el.parentElement);
+    cvMap.set(el, r);
+    return r;
+  };
+  // SVG 글자 뒤의 색: 같은 SVG 안에서 글자보다 먼저 그린 도형 중 글자 가운데를 덮는 마지막 도형, 없으면 SVG 뒤의 배경
+  const svgBackground = (el) => {
+    const svg = el.ownerSVGElement;
+    const base = effectiveBg(svg || el);
+    if (!svg || base.unknown) return base;
+    const tb = el.getBoundingClientRect();
+    const cx = tb.left + tb.width / 2, cy = tb.top + tb.height / 2;
+    let under = null, n = 0;
+    for (const sh of svg.querySelectorAll('rect, circle, ellipse, path, polygon, polyline, image, use, foreignObject')) {
+      if (++n > 400) break;
+      if (!(sh.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const b = sh.getBoundingClientRect();
+      if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+      const shc = cs(sh);
+      if (shc.display === 'none' || shc.visibility === 'hidden') continue;
+      if (sh.localName === 'image' || sh.localName === 'use' || sh.localName === 'foreignObject') { under = sh; continue; }
+      const f = parseColor(shc.fill);
+      if (!f || shc.fill === 'none') continue;
+      under = sh;
+    }
+    if (!under) return base;
+    if (under.localName === 'image' || under.localName === 'use' || under.localName === 'foreignObject') return { c: base.c, unknown: true, origin: under };
+    const uc = cs(under);
+    const f = parseColor(uc.fill);
+    const a = f[3] * (isNaN(parseFloat(uc.fillOpacity)) ? 1 : parseFloat(uc.fillOpacity)) * (isNaN(parseFloat(uc.opacity)) ? 1 : parseFloat(uc.opacity));
+    return { c: over([f[0], f[1], f[2], a], base.c), unknown: false, origin: under };
   };
 
   const analyzeHiding = (el) => {
@@ -328,6 +374,9 @@
     const c = cs(el);
     const dn = displayNoneOrigin(el);
     if (dn) hide.push(['OFFSCREEN', 'display:none', dn]);
+    const cvo = dn ? null : cvOrigin(el);
+    if (cvo) hide.push(['OFFSCREEN', 'content-visibility:hidden', cvo]);
+    const svgText = isSvgEl(el);
     // 글자 크기 0~1px
     const fs = parseFloat(c.fontSize);
     if (!isNaN(fs) && fs <= 1) hide.push(['OFFSCREEN', 'font-size:' + c.fontSize, runTop(el, 'fontSize', c.fontSize)]);
@@ -340,16 +389,48 @@
       if (VIS_AS !== 'OFFSCREEN') hide.push(['TRANSPARENT', 'visibility:' + c.visibility, vo]);
       if (VIS_AS === 'OFFSCREEN' || VIS_AS === 'BOTH') hide.push(['OFFSCREEN', 'visibility:' + c.visibility, vo]);
     }
-    // 글자색 투명 / 배경색과 같은 색
-    const col0 = parseColor(c.color);
-    const fillRaw = c.webkitTextFillColor || '';
-    const fill = parseColor(fillRaw);
+    let cr = null, bgc = null;
+    if (svgText) {
+      // SVG 글자는 color 가 아니라 fill 로 그림: fill 없음·투명·fill-opacity 0 → 투명, 뒤 도형·배경과 같은 색 → 투명
+      const fillRaw = c.fill || '';
+      const fop = isNaN(parseFloat(c.fillOpacity)) ? 1 : parseFloat(c.fillOpacity);
+      const f = fillRaw === 'none' ? [0, 0, 0, 0] : parseColor(fillRaw);
+      const sc = parseColor(c.stroke || '');
+      const strokeOn = !!(c.stroke && c.stroke !== 'none' && sc && sc[3] > 0.1 && parseFloat(c.strokeWidth || '0') > 0 &&
+        (isNaN(parseFloat(c.strokeOpacity)) || parseFloat(c.strokeOpacity) > 0.1));
+      if (f && !strokeOn) {
+        const fa = [f[0], f[1], f[2], f[3] * fop];
+        const why = 'fill:' + fillRaw + (fop < 1 ? ';fill-opacity:' + c.fillOpacity : '');
+        if (fa[3] <= 0.1) {
+          hide.push(['TRANSPARENT', why, fop < 1 ? runTop(el, 'fillOpacity', c.fillOpacity) : runTop(el, 'fill', fillRaw)]);
+        } else {
+          const bg = svgBackground(el);
+          if (!bg.unknown) {
+            bgc = bg.c;
+            cr = contrast(over(fa, bg.c), bg.c);
+            if (cr <= CONTRAST_MAX) hide.push(['TRANSPARENT', why + ' on background:rgb(' + bg.c.slice(0, 3).map(Math.round).join(', ') + ')', runTop(el, 'fill', fillRaw)]);
+            else if (cr <= LOWCON_MAX) hide.push(['LOW_CONTRAST', 'contrast ' + cr.toFixed(2) + ':1', runTop(el, 'fill', fillRaw)]);
+          }
+        }
+      }
+      // 크기 0~1px SVG 안의 글자 (스프라이트처럼 보이지 않게 둔 SVG)
+      const svgRoot = el.ownerSVGElement;
+      if (svgRoot && !dn) {
+        let outer = svgRoot;
+        while (outer.ownerSVGElement) outer = outer.ownerSVGElement;
+        const ro = rectOf(outer);
+        if (ro[2] <= 1.5 || ro[3] <= 1.5) hide.push(['OFFSCREEN', 'svg size:' + Math.round(ro[2]) + 'x' + Math.round(ro[3]), outer]);
+      }
+    }
+    // 글자색 투명 / 배경색과 같은 색 (HTML)
+    const col0 = svgText ? null : parseColor(c.color);
+    const fillRaw = svgText ? '' : (c.webkitTextFillColor || '');
+    const fill = svgText ? null : parseColor(fillRaw);
     // 실제로 그려지는 글자색: -webkit-text-fill-color 가 따로 지정되면 그 색
     const fillSet = !!(fill && fillRaw !== c.color);
     const col = fillSet ? fill : col0;
     const colProp = fillSet ? 'webkitTextFillColor' : 'color';
     const colVal = fillSet ? fillRaw : c.color;
-    let cr = null, bgc = null;
     const clipText = (c.webkitBackgroundClip === 'text' || c.backgroundClip === 'text');
     const stroke = parseFloat(c.webkitTextStrokeWidth || '0') > 0;
     const shadow = c.textShadow && c.textShadow !== 'none';
@@ -441,6 +522,14 @@
         }
       }
     }
+    // 안전망: 위에서 못 찾은 이유로 브라우저가 그리지 않는 요소 (checkVisibility)
+    // (<select> 의 선택지는 목록을 펼칠 때 그려지므로 제외)
+    if (frameRendered && !hide.some((h) => h[0] !== 'LOW_CONTRAST') && c.display !== 'contents' && typeof el.checkVisibility === 'function'
+        && !(el.closest && el.closest('select'))) {
+      let shown = true;
+      try { shown = el.checkVisibility(); } catch (e) { shown = true; }
+      if (!shown) hide.push(['OFFSCREEN', 'not rendered', el]);
+    }
     return { hide: hide, cr: cr, bg: bgc, fs: fs, rects: rects };
   };
 
@@ -494,7 +583,7 @@
 
   const out = {
     ok: true, url: location.href, title: d.title || '', base: d.baseURI, docW: docW, docH: docH, vw: vw, vh: vh,
-    elements: [], links: [], images: [], iframes: [], comments: [], pseudo: [], attrs: [], scripts: [], meta: [],
+    elements: [], links: [], images: [], iframes: [], comments: [], pseudo: [], attrs: [], scripts: [], meta: [], noscript: [],
     truncated: false,
   };
 
@@ -624,6 +713,24 @@
       const p = c.parentElement || root;
       out.comments.push({ i: reg(p), text: v.slice(0, 1500) });
       n++;
+    }
+  } catch (e) { /* ignore */ }
+
+  // ---------------------------------------------------------------- <noscript> 안의 글 (스크립트를 끈 경우·검색엔진에만 보임)
+  try {
+    let nn = 0;
+    for (const ns of d.querySelectorAll('noscript')) {
+      const raw = ns.textContent || '';
+      if (!raw.trim()) continue;
+      let txt = '';
+      try {
+        const doc2 = new DOMParser().parseFromString(raw, 'text/html');
+        for (const x of doc2.querySelectorAll('script, style, template')) x.remove();
+        txt = clean(doc2.body ? doc2.body.textContent : '');
+      } catch (e) { txt = clean(raw.replace(/<[^>]*>/g, ' ')); }
+      if (txt.length < 4 || !/[가-힣ㄱ-ㆎ]|[a-z]{4}/i.test(txt)) continue;
+      out.noscript.push({ i: reg(ns), text: txt.slice(0, 1500) });
+      if (++nn >= 50) break;
     }
   } catch (e) { /* ignore */ }
 
