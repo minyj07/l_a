@@ -155,6 +155,10 @@ class AdScorer:
                 gray = True
             elif len(ad_terms) >= 2 and a.strong_contact:
                 gray = True
+            # 정상 맥락 표현이 여럿(3개 이상)인데 연락 채널이 없으면 재확인 후보에서 뺌
+            # (도박 예방·신고 안내 같은 문구 - 사이트 공통 팝업이면 모든 페이지에 반복되어 한 번의 오판이 크게 번짐)
+            if gray and not a.strong_contact and len(set(benign)) >= 3:
+                gray = False
         reason = ""
         if is_ad:
             reason = f"불법광고 문구 (점수 {score:.2f})"
