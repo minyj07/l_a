@@ -114,3 +114,55 @@ def test_audit_tab_test_site(app, tmp_path, monkeypatch):
     assert any(x["status"] == "false_positive" and x["location"] == f.location for x in saved["findings"])
     assert t.history.rowCount() >= 1
     w.close()
+
+
+def test_audit_tab_challenge_banner(app, tmp_path, monkeypatch, cf_site, display):
+    """보안 확인 화면: 배너로 안내 → 사용자가 창에서 확인을 마치면 이어서 점검 / [건너뛰기]."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from nuriguard.gui.main_window import MainWindow
+
+    from .cf_fake import Handler
+    from .test_site import BROWSER
+
+    if not BROWSER:
+        pytest.skip("브라우저(Chromium/Edge) 없음")
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    w = MainWindow()
+    cfg = w.state.config
+    for k, v in {"llm.enabled": False, "audit.engine": "browser", "audit.output_dir": str(tmp_path),
+                 "audit.run_deferred": False, "audit.save_history": False, "audit.challenge_wait_sec": 1,
+                 "audit.concurrency": 4}.items():
+        cfg.set_runtime(k, v)
+    t = w.audit_tab
+    t.mode.setCurrentIndex(1)  # 빠름
+    banner = t.challenge_banner
+
+    def waiting() -> bool:
+        return not banner.isHidden() and not banner.remain.isHidden()
+
+    # 1) 사용자가 창에서 확인을 마침 → 같은 창으로 이어서 점검
+    Handler.mode = "human"
+    t.start(cf_site + "/")
+    _wait(app, lambda: waiting() or not t.running, timeout=120)
+    if not t.running and "띄울 수 없음" in t.status.text():
+        pytest.skip("이 환경에서는 창이 보이는 브라우저를 띄울 수 없음")
+    assert waiting(), t.status.text()
+    assert "브라우저 창에서 보안 확인" in banner.title.text() and "남은 시간" in banner.remain.text()
+    Handler.human_ok = True
+    _wait(app, lambda: not t.running, timeout=120)
+    assert banner.isHidden()
+    assert "직접 통과 1회" in t.status.text() and "점검하지 못함 0쪽" in t.status.text(), t.status.text()
+    assert len(t.model.rows) >= 1  # 확인 뒤 숨긴 문구 검출
+
+    # 2) [건너뛰기] → 확인이 필요한 페이지는 점검하지 못함으로 기록
+    Handler.mode, Handler.human_ok = "never", False
+    t.start(cf_site + "/")
+    _wait(app, lambda: waiting() or not t.running, timeout=120)
+    assert waiting(), t.status.text()
+    banner.btn_skip.click()
+    _wait(app, lambda: not t.running, timeout=120)
+    assert banner.isHidden()
+    assert "점검하지 못함 1쪽" in t.status.text(), t.status.text()
+    assert not t.model.rows
+    w.close()

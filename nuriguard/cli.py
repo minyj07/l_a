@@ -331,6 +331,8 @@ def _audit_config(args: argparse.Namespace) -> Any:
         a["llm_verify"] = False
     if args.show_browser:
         a["headless"] = False
+    if getattr(args, "no_challenge_window", False):
+        a["challenge_manual"] = False
     return cfg.copy(rt)
 
 
@@ -351,11 +353,17 @@ def cmd_audit(args: argparse.Namespace) -> int:
         if not quiet:
             print(msg, flush=True)
 
+    def on_challenge(kind: str, info: dict[str, Any]) -> None:
+        # 조용히(-q) 실행해도 사용자가 창에서 확인해야 한다는 안내는 보여 줌
+        if quiet and kind == "challenge":
+            print(f"보안 확인 필요: 새로 열린 브라우저 창에서 확인을 마치면 이어서 점검합니다 "
+                  f"(최대 {info.get('timeout', 0):.0f}초, 중지: Ctrl+C) · {info.get('url', '')}", file=sys.stderr, flush=True)
+
     cancel = threading.Event()
     out_dir = Path(args.out).resolve() if args.out else None
     try:
-        res = run_audit(cfg, args.url, out_dir=out_dir, callbacks=AuditCallbacks(on_page=on_page, on_status=on_status),
-                        cancel_event=cancel)
+        res = run_audit(cfg, args.url, out_dir=out_dir, cancel_event=cancel,
+                        callbacks=AuditCallbacks(on_page=on_page, on_status=on_status, on_challenge=on_challenge))
     except KeyboardInterrupt:
         cancel.set()
         return 130
@@ -369,6 +377,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
         print(f"result.json      : {res.result_path}")
         if res.extra_path:
             print(f"result_extra.json: {res.extra_path}")
+        ch = summary.get("stats", {}).get("challenge")
+        if ch:
+            print(f"보안 확인: {ch['pages']}쪽 · 사용자 통과 {ch['user']}회 · 자동 통과 {ch['auto']}쪽 · "
+                  f"점검하지 못함 {ch['failed'] + ch['blocked']}쪽")
+        for note in res.notes:
+            print(f"참고: {note}")
         if res.error:
             print(f"오류: {res.error}")
     if args.answers:
@@ -549,6 +563,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--no-deferred", action="store_true", help="탐지 완료 뒤 OCR 등 느린 추가 분석 끄기")
     au.add_argument("--no-llm", action="store_true", help="애매한 후보 sLLM 재확인 끄기")
     au.add_argument("--show-browser", action="store_true", help="브라우저 창을 보이게 실행 (문제 확인용)")
+    au.add_argument("--no-challenge-window", action="store_true",
+                    help="보안 확인(Cloudflare 등) 화면이 나와도 브라우저 창을 띄워 기다리지 않음 (해당 페이지는 점검하지 못함으로 기록)")
     au.add_argument("--answers", help="정답 파일이 있으면 점검 뒤 바로 채점")
     au.add_argument("--base", help="정답 파일의 상대 URL 에 붙일 주소")
     au.add_argument("--json", action="store_true", help="요약을 JSON 으로 출력")

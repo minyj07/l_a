@@ -8,17 +8,20 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -176,6 +179,76 @@ class FindingFilter(QSortFilterProxyModel):
         return True
 
 
+class ChallengeBanner(QFrame):
+    """보안 확인(Cloudflare 등) 안내: 사용자가 새로 열린 브라우저 창에서 확인을 마치도록 안내 + 남은 시간 + [건너뛰기]."""
+
+    skip = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("challengeBanner")
+        self.setStyleSheet(f"QFrame#challengeBanner {{ background: {C.WARNING_SOFT}; border: 1px solid #F7C98B;"
+                           " border-radius: 12px; }")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(12)
+        ic = QLabel()
+        ic.setPixmap(theme.pixmap("shield-alert", C.WARNING, 22))
+        lay.addWidget(ic, 0, Qt.AlignTop)
+        box = QVBoxLayout()
+        box.setSpacing(4)
+        self.title = QLabel()
+        self.title.setStyleSheet(f"color: {C.TEXT}; font-weight: 700; font-size: 14px; background: transparent;")
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.text.setStyleSheet(f"color: {C.TEXT_2}; background: transparent;")
+        box.addWidget(self.title)
+        box.addWidget(self.text)
+        lay.addLayout(box, 1)
+        self.remain = Pill("", C.WARNING, C.SURFACE)
+        lay.addWidget(self.remain, 0, Qt.AlignVCenter)
+        self.btn_skip = theme.set_variant(QPushButton("건너뛰기"), "secondary", "x")
+        self.btn_skip.setToolTip("확인하지 않고 계속합니다. 보안 확인이 필요한 페이지는 '점검하지 못함'으로 기록합니다.")
+        self.btn_skip.clicked.connect(self._skip)
+        lay.addWidget(self.btn_skip, 0, Qt.AlignVCenter)
+        self._deadline = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self.setVisible(False)
+
+    def opening(self, url: str) -> None:
+        self.title.setText("보안 확인 화면이 나타났습니다")
+        self.text.setText("사람이 직접 확인해야 하는 화면(Cloudflare 등)이라 브라우저 창을 여는 중입니다…\n" + url)
+        self.remain.setVisible(False)
+        self.btn_skip.setEnabled(True)
+        self.setVisible(True)
+
+    def waiting(self, url: str, timeout: float) -> None:
+        self.title.setText("브라우저 창에서 보안 확인을 완료해 주세요")
+        self.text.setText("새로 열린 브라우저 창에서 '사람입니다' 확인(체크 상자 등)을 마치면 자동으로 이어서 점검합니다. "
+                          "확인하는 동안 다른 페이지 점검은 잠시 멈추고, 기다린 시간은 시간 예산에서 빼 줍니다.\n" + url)
+        self._deadline = time.monotonic() + max(0.0, timeout)
+        self.remain.setVisible(True)
+        self.btn_skip.setEnabled(True)
+        self._tick()
+        self._timer.start(1000)
+        self.setVisible(True)
+
+    def done(self) -> None:
+        self._timer.stop()
+        self.setVisible(False)
+
+    def _skip(self) -> None:
+        self.btn_skip.setEnabled(False)
+        self.title.setText("보안 확인을 건너뛰는 중…")
+        self.skip.emit()
+
+    def _tick(self) -> None:
+        left = max(0, int(self._deadline - time.monotonic()))
+        self.remain.setText(f"남은 시간 {left // 60}:{left % 60:02d}")
+
+
 class AuditTab(QWidget):
     def __init__(self, state: AppState) -> None:
         super().__init__()
@@ -192,6 +265,7 @@ class AuditTab(QWidget):
         self.visited = 0
         self._test_server: Any = None
         self._score_after: dict[str, Any] | None = None
+        self._challenge_skip = threading.Event()
         self._build()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -254,6 +328,9 @@ class AuditTab(QWidget):
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         hero.lay.addWidget(self.progress)
+        self.challenge_banner = ChallengeBanner()
+        self.challenge_banner.skip.connect(self._challenge_skip.set)
+        hero.lay.addWidget(self.challenge_banner)
         root.addWidget(hero)
         self._set_status_icon("idle")
 
@@ -514,6 +591,9 @@ class AuditTab(QWidget):
         cfg = self._config_for_run()
         registry = self.state.registry
         services = self.state.services
+        self._challenge_skip.clear()
+        self.challenge_banner.done()
+        skip = self._challenge_skip
 
         def job(w: Worker) -> Any:
             from ..site.auditor import AuditCallbacks, SiteAuditor
@@ -524,8 +604,10 @@ class AuditTab(QWidget):
                 on_finding=lambda f: w.item.emit(("finding", f)),
                 on_progress=lambda v, q, e: w.progress.emit(v, q, ""),
                 on_phase=lambda name, info: w.item.emit(("phase", name, info)),
+                on_challenge=lambda name, info: w.item.emit(("challenge", name, info)),
             )
-            auditor = SiteAuditor(cfg, registry=registry, services=services, callbacks=cb, cancel_event=w.cancel_event)
+            auditor = SiteAuditor(cfg, registry=registry, services=services, callbacks=cb, cancel_event=w.cancel_event,
+                                  challenge_skip=skip)
             try:
                 return auditor.run(url)
             finally:
@@ -586,6 +668,15 @@ class AuditTab(QWidget):
             f: SiteFinding = item[1]
             (self.model if f.technique in CORE else self.extra_model).append(f)
             self._set_cards(self._counts())
+        elif kind == "challenge":
+            name, info = item[1], item[2]
+            if name == "challenge_opening":
+                self.challenge_banner.opening(info.get("url", ""))
+            elif name == "challenge":
+                self.challenge_banner.waiting(info.get("url", ""), float(info.get("timeout", 300) or 300))
+                QApplication.alert(self.window(), 0)  # 작업 표시줄에서 알림
+            elif name == "challenge_done":
+                self.challenge_banner.done()
         elif kind == "phase":
             name, info = item[1], item[2]
             if name == "done":
@@ -636,6 +727,12 @@ class AuditTab(QWidget):
             self._set_elapsed(f"탐지 완료 {result.elapsed_sec:.1f}초", "done")
         if result.timed_out:
             msg += " (시간 예산 초과로 일부만 점검)"
+        ch = result.stats.get("challenge")
+        if ch:
+            msg += (f"\n보안 확인 {ch.get('pages', 0)}쪽: 직접 통과 {ch.get('user', 0)}회 · 자동 통과 {ch.get('auto', 0)}쪽 · "
+                    f"점검하지 못함 {ch.get('failed', 0) + ch.get('blocked', 0)}쪽")
+            if ch.get("blocked"):
+                msg += " (접속 차단 — 누리집 운영 기관에 점검 PC 접속 허용을 요청하세요)"
         cmp = result.stats.get("compare")
         if cmp:
             msg += (f"\n이전 점검({cmp.get('previous_started', '')}) 대비: 신규 {cmp.get('new', 0)} · 계속 {cmp.get('existing', 0)}"
@@ -647,6 +744,7 @@ class AuditTab(QWidget):
 
     def _end(self) -> None:
         self._timer.stop()
+        self.challenge_banner.done()
         self.running = False
         self.state.set_busy(False)
         self.btn_start.setEnabled(True)

@@ -75,6 +75,7 @@ python -m pytest -q                                   # 테스트
   │   · 텍스트 요소별 원문, 계산 스타일로 판정한 은닉 정보 [기법, 사유, 기법이 적용된 요소]
   │   · 고유 CSS 선택자, 링크·이미지·주석·CSS content·속성값·스크립트
   │  같은 호스트 링크만 따라감 (삭제·로그아웃·파일 제외, 쿼리 값이 다르면 다른 페이지, 같은 내용은 1번만)
+  │  보안 확인 화면(Cloudflare 등) → 우회하지 않고 브라우저 창을 띄워 사용자가 직접 통과 → 같은 창으로 이어서 탐색
   ▼
 요소 탐지기 (플러그인) ─ HOMOGLYPH / JAMO / TRANSPARENT / OFFSCREEN + 추가 유형(ETC)
   │   └ '불법광고 문구인가' 판정: 키워드 사전(정규화·자모 조합·전각/동형 치환·정상 맥락 감쇠) + 사용자 텍스트 탐지기
@@ -198,7 +199,7 @@ def detect(text, rec):
 ```text
 nuriguard-cli audit <진입URL> [--out 폴더] [--mode fast|balanced|thorough] [--engine auto|browser|static]
                     [--channel msedge|chrome] [--budget 초] [--max-pages N] [--no-llm] [--no-deferred]
-                    [--answers 정답파일 --base 주소] [--json]
+                    [--show-browser] [--no-challenge-window] [--answers 정답파일 --base 주소] [--json]
 nuriguard-cli score <result.json> <정답파일|test> [--base 주소] [--resolver browser|static|string]
 nuriguard-cli testsite [--port 8765]
 nuriguard-cli benchsite [--port 8766] [--export 폴더]          # 벤치마크 사이트 8종

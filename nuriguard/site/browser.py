@@ -16,9 +16,10 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .. import app_paths
+from . import challenge
 from .model import FrameSnapshot, PageSnapshot, element_from_js
 from .urls import strip_fragment
 
@@ -415,16 +416,24 @@ class NetTracker:
 
 
 class BrowserSession:
-    """브라우저 1개 + 컨텍스트 1개 (탭 여러 개를 동시에 사용)."""
+    """브라우저 1개 + 컨텍스트 1개 (탭 여러 개를 동시에 사용).
 
-    def __init__(self, config: Any) -> None:
+    ``headless=False`` 면 창이 보이는 브라우저 (보안 확인을 사용자가 직접 통과할 때):
+    브라우저 기본 User-Agent 를 그대로 쓰고, 사용자가 보는 탭(``new_page(plain=True)``)은 창 크기를 따르며
+    점검 도구의 스크립트·차단 규칙을 넣지 않습니다.
+    """
+
+    def __init__(self, config: Any, headless: bool | None = None) -> None:
         self.config = config
+        self.headless = bool(config.get("audit.headless", True)) if headless is None else bool(headless)
         self._pw_cm: Any = None
         self.pw: Any = None
         self.browser: Any = None
         self.context: Any = None
         self.label = ""
         self.version = ""
+        self.viewport = {"width": 1920, "height": 1080}
+        self._init_js = ""
         self._our_pages: set[Any] = set()
 
     async def start(self) -> None:
@@ -435,10 +444,14 @@ class BrowserSession:
         self._pw_cm = async_playwright()
         self.pw = await self._pw_cm.__aenter__()
         errors = []
-        headless = bool(self.config.get("audit.headless", True))
+        headless = self.headless
         args = ["--disable-extensions", "--disable-background-networking", "--no-first-run",
                 "--disable-sync", "--disable-default-apps", "--mute-audio", "--disable-features=Translate,msEdgeSidebar"]
-        for cand in find_browser_candidates(self.config):
+        cands = find_browser_candidates(self.config)
+        if not headless:
+            # 창을 띄울 수 없는 headless 전용 브라우저(설치본에 동봉한 chrome-headless-shell)는 건너뜀 → Edge·Chrome
+            cands = [c for c in cands if "headless" not in os.path.basename(c.get("executable", "")).lower()]
+        for cand in cands:
             kwargs: dict[str, Any] = {"headless": headless, "args": args, "timeout": 30000}
             if cand.get("executable"):
                 kwargs["executable_path"] = cand["executable"]
@@ -457,25 +470,28 @@ class BrowserSession:
             await self.close()
             raise BrowserUnavailable("사용 가능한 브라우저를 찾지 못했습니다: " + " | ".join(errors[-4:]))
         vw, vh = self.config.get("audit.viewport", [1920, 1080])
-        # 'HeadlessChrome' 이 들어간 기본 값 대신 일반 데스크톱 브라우저 값 (사용자에게 보이는 화면과 같게)
-        ua = str(self.config.get("audit.user_agent", "") or "") or str(self.config.get("network.user_agent", "") or "") or None
+        self.viewport = {"width": int(vw), "height": int(vh)}
+        # 'HeadlessChrome' 이 들어간 기본 값 대신 일반 데스크톱 브라우저 값 (사용자에게 보이는 화면과 같게).
+        # 창이 보이는 브라우저는 원래 값이 일반 브라우저 값이므로 그대로 사용
+        ua = str(self.config.get("audit.user_agent", "") or "") or None
+        if ua is None and headless:
+            ua = str(self.config.get("network.user_agent", "") or "") or None
+        opts: dict[str, Any] = {"viewport": self.viewport} if headless else {"no_viewport": True}
         self.context = await self.browser.new_context(
-            viewport={"width": int(vw), "height": int(vh)},
             ignore_https_errors=True,
             java_script_enabled=True,
             accept_downloads=False,
             user_agent=ua,
             locale="ko-KR",
             timezone_id="Asia/Seoul",
+            **opts,
         )
         self.context.set_default_timeout(15000)
+        self._init_js = ""
         if self.config.get("audit.wait_timers", True):
             max_ms = int(float(self.config.get("audit.timer_max_ms", 1500)))
-            try:
-                await self.context.add_init_script(TIMER_HOOK_JS.replace("__MAX__", str(max(50, max_ms))))
-            except Exception as exc:  # pragma: no cover
-                log.debug("타이머 기록 스크립트 등록 실패: %s", exc)
-        log.info("브라우저: %s %s", self.label, self.version)
+            self._init_js = TIMER_HOOK_JS.replace("__MAX__", str(max(50, max_ms)))
+        log.info("브라우저: %s %s%s", self.label, self.version, "" if headless else " (창 표시)")
 
     @staticmethod
     async def _close_quiet(page: Any) -> None:
@@ -485,7 +501,8 @@ class BrowserSession:
         except Exception:
             pass
 
-    async def new_page(self) -> Any:
+    async def new_page(self, plain: bool = False) -> Any:
+        """점검용 탭. ``plain`` 이면 사용자가 직접 쓰는 탭 (점검 도구의 스크립트·차단 규칙·대화상자 처리 없음)."""
         page = await self.context.new_page()
         self._our_pages.add(page)
         page._ng_net = NetTracker(page)  # type: ignore[attr-defined]
@@ -495,6 +512,19 @@ class BrowserSession:
             pg._ng_crashed = True
 
         page.on("crash", _crashed)
+        if plain:
+            return page
+        if not self.headless:
+            # 창 크기와 관계없이 점검 화면 크기는 창을 숨긴 브라우저와 같게
+            try:
+                await page.set_viewport_size(self.viewport)
+            except Exception:
+                pass
+        if self._init_js:
+            try:
+                await page.add_init_script(self._init_js)
+            except Exception as exc:  # pragma: no cover
+                log.debug("타이머 기록 스크립트 등록 실패: %s", exc)
         page.on("dialog", lambda d: asyncio.ensure_future(self._dismiss(d)))
         # 페이지가 연 새 창(팝업)은 바로 닫음
         page.on("popup", lambda p: asyncio.ensure_future(self._close_quiet(p)))
@@ -627,30 +657,101 @@ async def _after_click(page: Any, idle_ms: int, max_ms: int, min_ms: int) -> Non
     await _dom_settle(page, deadline)
 
 
-async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referrer: str = "") -> PageSnapshot:
-    """URL 을 열어 모든 프레임의 요소 정보를 추출."""
-    t0 = time.monotonic()
-    snap = PageSnapshot(url=strip_fragment(url), requested_url=url, depth=depth, referrer=referrer, engine="browser")
-    nav_timeout = int(float(config.get("audit.nav_timeout_sec", 15)) * 1000)
-    resp = None
+async def _goto(page: Any, url: str, timeout_ms: int) -> tuple[Any, str, bool]:
+    """(응답, 오류 문구, 이어서 분석할 수 있는지)."""
     try:
-        resp = await page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout)
+        return await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms), "", True
     except Exception as exc:
         msg = str(exc).splitlines()[0][:300]
         if "Download is starting" in msg or "net::ERR_ABORTED" in msg:
-            snap.error = "페이지가 아닌 파일"
-            return snap
+            return None, "페이지가 아닌 파일", False
         if "Timeout" not in msg:
-            snap.error = f"접속 실패: {msg}"
-            return snap
+            return None, f"접속 실패: {msg}", False
         # 시간 초과여도 지금까지 그려진 내용은 분석
-        snap.error = f"로딩 시간 초과(일부 분석): {msg[:120]}"
+        return None, f"로딩 시간 초과(일부 분석): {msg[:120]}", True
+
+
+async def page_challenge(page: Any, resp: Any) -> str:
+    """열린 페이지가 보안 확인 화면이면 challenge / 접속 차단이면 blocked (일반 응답은 바로 빈 문자열)."""
+    headers = resp.headers or {}
+    if resp.status not in challenge.STATUSES and "cf-mitigated" not in headers and "x-amzn-waf-action" not in headers:
+        return ""
+    body = ""
+    try:
+        body = (await resp.body()).decode("utf-8", errors="replace")
+    except Exception:
+        try:
+            body = await page.content()
+        except Exception:
+            pass
+    try:
+        title = await page.title()
+    except Exception:
+        title = ""
+    return challenge.detect(resp.status, headers, title, body)
+
+
+async def challenge_state(page: Any) -> dict[str, Any] | None:
+    try:
+        return await page.evaluate(challenge.STATE_JS)
+    except Exception:  # 이동 중
+        return None
+
+
+async def wait_challenge(page: Any, seconds: float, stop: Callable[[], bool] | None = None, poll: float = 0.5) -> bool:
+    """보안 확인 화면이 (브라우저 스스로 또는 사용자가 확인을 마쳐) 넘어갈 때까지 기다림 → 넘어가면 True."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if page.is_closed():
+            return False
+        if not challenge.still_challenge(await challenge_state(page)):
+            return True
+        if time.monotonic() >= deadline or (stop is not None and stop()):
+            return False
+        await asyncio.sleep(poll)
+
+
+async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referrer: str = "",
+                        challenge_wait: float | None = None) -> PageSnapshot:
+    """URL 을 열어 모든 프레임의 요소 정보를 추출.
+
+    보안 확인 화면(Cloudflare 등)이 나오면 ``challenge_wait`` 초(기본 audit.challenge_wait_sec)까지
+    브라우저가 스스로 확인을 마치는지 기다렸다가 원래 주소를 다시 열어 분석합니다.
+    넘어가지 않으면 ``snap.challenge`` 를 표시하고 분석하지 않습니다 (사용자 통과는 엔진이 처리).
+    """
+    t0 = time.monotonic()
+    snap = PageSnapshot(url=strip_fragment(url), requested_url=url, depth=depth, referrer=referrer, engine="browser")
+    nav_timeout = int(float(config.get("audit.nav_timeout_sec", 15)) * 1000)
+    if challenge_wait is None:
+        challenge_wait = float(config.get("audit.challenge_wait_sec", 8))
+    resp, snap.error, ok = await _goto(page, url, nav_timeout)
+    if not ok:
+        return snap
     if resp is not None:
         snap.status = resp.status
         ctype = (resp.headers or {}).get("content-type", "")
         if ctype and "html" not in ctype and "xml" not in ctype and "text/plain" not in ctype:
             snap.error = f"페이지가 아님 ({ctype})"
             return snap
+        kind = await page_challenge(page, resp)
+        if kind:
+            passed = kind == challenge.CHALLENGE and challenge_wait > 0 and await wait_challenge(page, challenge_wait)
+            if passed:
+                # 확인을 마친 브라우저로 원래 주소를 다시 열어 분석
+                resp, snap.error, ok = await _goto(page, url, nav_timeout)
+                if not ok:
+                    return snap
+                kind = await page_challenge(page, resp) if resp is not None else ""
+                if resp is not None:
+                    snap.status = resp.status
+            if kind:
+                snap.challenge, snap.error = kind, challenge.MESSAGES[kind]
+                try:
+                    snap.title = await page.title()
+                except Exception:
+                    pass
+                return snap
+            snap.challenge_passed = "auto"
     await settle(page, int(float(config.get("audit.idle_ms", 200))), int(float(config.get("audit.settle_max_sec", 4)) * 1000))
     snap.url = strip_fragment(page.url or url)
     try:

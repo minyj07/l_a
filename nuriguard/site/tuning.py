@@ -28,7 +28,8 @@ from .scoring import TIME_CAP_SEC, Answer as ScoreAnswer, score as score_result
 log = logging.getLogger("nuriguard.site.tuning")
 
 # 벤치마크 점검에만 쓰는 고정 설정 (결과 비교에 영향 없는 느린 단계·이력 저장 끔)
-BENCH_FIXED: dict[str, Any] = {"audit": {"save_history": False, "run_deferred": False}}
+# 반복 실행: 점검 이력을 남기지 않고, 보안 확인 창을 띄우지 않음 (벤치마크 사이트에는 확인 화면이 없음)
+BENCH_FIXED: dict[str, Any] = {"audit": {"save_history": False, "run_deferred": False, "challenge_manual": False}}
 SPEED_MARGIN = 0.92       # 결과가 같을 때 이 비율보다 빨라야 더 빠른 값으로 바꿈
 QUALITY_EPS = 1e-6
 
