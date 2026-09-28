@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from .. import app_paths
 from ..diagnostics import benchmark, component_status, recommend, system_info
+from . import theme
 from .detectors_tab import open_path
 from .state import AppState
 from .workers import Worker, start_worker
@@ -108,13 +111,24 @@ class SettingsTab(QWidget):
 
     def _build(self) -> None:
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
         inner = QWidget()
+        inner.setObjectName("page")
         grid = QGridLayout(inner)
+        grid.setContentsMargins(0, 0, 8, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(14)
         for i, (section, fields) in enumerate(FIELDS):
             box = QGroupBox(section)
             form = QFormLayout(box)
+            form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            form.setHorizontalSpacing(16)
+            form.setVerticalSpacing(10)
             for path, label, kind, opt in fields:
                 w = self._make_widget(kind, opt)
                 self.widgets[path] = (kind, w)
@@ -123,9 +137,9 @@ class SettingsTab(QWidget):
         diag = QGroupBox("실행 환경 진단 (평가 PC 에서 한 번 실행해 권장 설정을 확인하세요)")
         dl = QVBoxLayout(diag)
         row = QHBoxLayout()
-        b = QPushButton("진단 및 속도 측정")
+        b = theme.set_variant(QPushButton("진단 및 속도 측정"), "secondary", "cpu")
         b.clicked.connect(self._diagnose)
-        self.btn_apply_rec = QPushButton("권장값 적용")
+        self.btn_apply_rec = theme.set_variant(QPushButton("권장값 적용"), "secondary", "sparkles")
         self.btn_apply_rec.setEnabled(False)
         self.btn_apply_rec.clicked.connect(self._apply_recommendation)
         row.addWidget(b)
@@ -141,14 +155,14 @@ class SettingsTab(QWidget):
         outer.addWidget(scroll, 1)
 
         btns = QHBoxLayout()
-        self.btn_save = QPushButton("저장")
-        self.btn_save.setStyleSheet("QPushButton{font-weight:bold;}")
+        self.btn_save = theme.set_variant(QPushButton("저장"), "primary", "save")
+        self.btn_save.setMinimumWidth(96)
         self.btn_save.clicked.connect(self.save)
-        reset = QPushButton("기본값으로 초기화")
+        reset = theme.set_variant(QPushButton("기본값으로 초기화"), "ghost", "refresh-cw")
         reset.clicked.connect(self._reset)
-        folder = QPushButton("데이터 폴더 열기")
+        folder = theme.set_variant(QPushButton("데이터 폴더 열기"), "secondary", "folder-open")
         folder.clicked.connect(lambda: open_path(app_paths.data_dir()))
-        models = QPushButton("모델 폴더 열기")
+        models = theme.set_variant(QPushButton("모델 폴더 열기"), "secondary", "folder-open")
         models.clicked.connect(lambda: open_path(app_paths.models_dir()))
         btns.addWidget(self.btn_save)
         btns.addWidget(reset)
