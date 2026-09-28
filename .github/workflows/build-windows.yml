@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       release_tag:
-        description: "릴리스 태그 (예: v0.1.0). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
+        description: "릴리스 태그 (예: v0.2.0, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
         type: string
         default: ""
   push:
@@ -49,6 +49,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
+
+      - name: 릴리스 태그와 프로그램 버전 확인
+        if: env.RELEASE_TAG != ''
+        shell: pwsh
+        run: |
+          $ver = (python -c "import nuriguard; print(nuriguard.__version__)").Trim()
+          if ($env:RELEASE_TAG -ne "v$ver") { Write-Error "릴리스 태그($env:RELEASE_TAG)와 프로그램 버전(v$ver)이 다릅니다. nuriguard/__init__.py 의 __version__ 을 먼저 맞추세요."; exit 1 }
 
       - name: llama-cpp-python 빌드 캐시
         id: llama-cache
