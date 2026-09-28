@@ -73,6 +73,7 @@ class FrameSnapshot:
     iframes: list[dict[str, Any]] = field(default_factory=list)
     comments: list[dict[str, Any]] = field(default_factory=list)
     pseudo: list[dict[str, Any]] = field(default_factory=list)
+    noscript: list[dict[str, Any]] = field(default_factory=list)   # <noscript> 안의 글 (스크립트를 끈 경우에만 보임)
     attrs: list[dict[str, Any]] = field(default_factory=list)
     meta: list[dict[str, Any]] = field(default_factory=list)
     scripts: list[dict[str, Any]] = field(default_factory=list)

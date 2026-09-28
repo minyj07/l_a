@@ -30,6 +30,7 @@ RELEVANT = {
     "font-size", "font", "position", "left", "top", "right", "bottom", "text-indent", "clip", "clip-path",
     "transform", "width", "height", "max-height", "max-width", "overflow", "overflow-x", "overflow-y",
     "filter", "-webkit-text-fill-color", "margin-left", "margin-top", "content", "text-shadow",
+    "content-visibility", "fill", "fill-opacity", "stroke",
 }
 INHERITED = {"color", "visibility", "font-size", "text-indent", "-webkit-text-fill-color", "text-shadow"}
 

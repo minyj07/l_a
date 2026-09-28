@@ -210,7 +210,7 @@ class BrowserResolver:
 
     async def resolve_all(self, requests: dict[str, set[str]]) -> dict[tuple[str, str], Any]:
         """requests: {페이지 URL: {location, ...}} → {(url, location): 요소 식별자 또는 오류}"""
-        from .browser import BrowserSession, expand_more, settle
+        from .browser import BrowserSession, expand_more, scroll_load, settle
 
         out: dict[tuple[str, str], Any] = {}
         session = BrowserSession(self.config)
@@ -226,7 +226,15 @@ class BrowserResolver:
                         out[(url, loc)] = f"페이지 열기 실패: {str(exc)[:80]}"
                     continue
                 res = {loc: await self._resolve(page, loc) for loc in locs}
-                # '더보기'로 불러오는 댓글 등: 처음 화면에 없으면 점검 때처럼 불러온 뒤 같은 상태에서 모두 다시 비교
+                # 스크롤해야 불러오는 글(무한 스크롤)·'더보기'로 불러오는 댓글 등: 처음 화면에 없으면
+                # 점검 때처럼 불러온 뒤 같은 상태에서 모두 다시 비교
+                if any(isinstance(v, str) and v.endswith("(0개)") for v in res.values()) \
+                        and self.config.get("audit.scroll_load", True):
+                    try:
+                        await scroll_load(page, self.config, 500, 4000)
+                        res = {loc: await self._resolve(page, loc) for loc in locs}
+                    except Exception:
+                        pass
                 if any(isinstance(v, str) and v.endswith("(0개)") for v in res.values()):
                     try:
                         info = await expand_more(page, self.config)

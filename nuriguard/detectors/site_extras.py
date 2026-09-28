@@ -17,6 +17,8 @@
 | SCRIPT_INJECTION| document.write·base64·eval 등 스크립트로 삽입한 광고 |
 | HIDDEN_IFRAME   | 크기 0·display:none 으로 숨긴 외부 iframe |
 | IMAGE_AD        | 이미지 속 광고 문구 (OCR, 탐지 완료 뒤 분석) |
+| NOSCRIPT        | <noscript> 안에 넣어 일반 화면에는 안 보이고 검색엔진에만 보이는 광고 문구 |
+| OVERLAP         | 다른 요소(불투명한 상자·이미지) 뒤에 깔려 가려진 광고 문구 (브라우저 엔진, 점검 중 확인) |
 """
 
 from __future__ import annotations
@@ -213,6 +215,51 @@ class HtmlCommentDetector(_Extra):
                 if _ok(v, self):
                     out.append(_f(self, frame, c.get("i"), text, v, f"HTML 주석 · {v.describe()}", context="comment"))
         return out
+
+
+class NoscriptTextDetector(_Extra):
+    id = "noscript_ad"
+    name = "noscript 속 광고"
+    extra_name = "NOSCRIPT(스크립트를 끈 경우에만 보이는 광고 문구)"
+    description = ("<noscript> 안에 넣어 일반 브라우저 화면에는 보이지 않고 검색엔진·스크립트를 끈 환경에만 보이는 "
+                   "광고 문구를 찾습니다.")
+
+    def detect_page(self, page: PageSnapshot, ctx: Any) -> Iterable[ElementFinding]:
+        out = []
+        for frame in page.frames:
+            seen = set()
+            for n in frame.noscript:
+                text = n.get("text", "")
+                if not text or text in seen:
+                    continue
+                seen.add(text)
+                v = ctx.ad(text, "hidden")
+                if _ok(v, self):
+                    out.append(_f(self, frame, n.get("i"), text, v, f"<noscript> · {v.describe()}", context="hidden"))
+        return out
+
+
+OVERLAP_NAME = "OVERLAP(다른 요소 뒤에 가려진 광고 문구)"
+
+
+def overlap_finding(frame: FrameSnapshot, element: int, text: str, verdict: Any, cover: str) -> ElementFinding:
+    """다른 요소 뒤에 가려진 광고 문구 (점검 중 브라우저에서 겹침을 확인한 뒤 만듦)."""
+    from .site_core import confidence_of
+
+    return ElementFinding(
+        technique="ETC",
+        extra_name=OVERLAP_NAME,
+        evidence=text,
+        frame=frame.index,
+        element=element,
+        confidence=confidence_of(verdict),
+        category=verdict.category,
+        reason=f"'{cover}' 뒤에 가려짐 · {verdict.describe()}",
+        detector="overlap_hidden",
+        terms=list(verdict.terms),
+        detail={"gray": not verdict.is_ad, "context": "hidden", "ad_score": verdict.score, "covered_by": cover},
+        frame_url=frame.url,
+    )
 
 
 class CssContentDetector(_Extra):

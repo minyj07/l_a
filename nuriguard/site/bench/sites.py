@@ -10,7 +10,7 @@ import re
 from typing import Callable
 
 from . import phrases as P
-from .builder import COMMON_CSS, Page, Site, SiteBuilder, esc, filler, layout, norm_path
+from .builder import COMMON_CSS, Page, Site, SiteBuilder, attr, esc, filler, layout, norm_path
 
 CSS_T = "text/css; charset=utf-8"
 JS_T = "application/javascript; charset=utf-8"
@@ -30,8 +30,9 @@ def _mark(techs: str) -> str:
 # 1. 기관 누리집 (표준형)
 # ---------------------------------------------------------------------------
 def build_gov() -> Site:
-    b = SiteBuilder("gov", "누리시청", "기관 누리집 표준형: 공지·보도자료·묻고답하기 게시판과 닫힌 메뉴·팝업·탭 같은 정상 숨김 요소",
-                    ["게시판 쪽 번호", "댓글", "정상 숨김(메뉴·팝업·탭)", "4종 기법"], latency=(0, 20), seed=11)
+    b = SiteBuilder("gov", "누리시청", "기관 누리집 표준형: 공지·보도자료·묻고답하기 게시판과 닫힌 메뉴·팝업·탭 같은 정상 숨김 요소, "
+                    "사이트맵(sitemap.xml)에만 있는 옛 글",
+                    ["게시판 쪽 번호", "댓글", "정상 숨김(메뉴·팝업·탭)", "4종 기법", "사이트맵"], latency=(0, 20), seed=11)
     b.asset("/css/common.css", COMMON_CSS, CSS_T)
     menu = [("기관소개", "/intro/greeting.do", [("인사말", "/intro/greeting.do"), ("조직도", "/intro/org.do"), ("오시는 길", "/intro/map.do")]),
             ("알림마당", "/bbs/notice/list.do", [("공지사항", "/bbs/notice/list.do"), ("보도자료", "/bbs/press/list.do")]),
@@ -127,6 +128,16 @@ def build_gov() -> Site:
     sitemap = "".join(f'<li><a href="{b.u(h)}">{esc(t)}</a><ul>' + "".join(f'<li><a href="{b.u(h2)}">{esc(t2)}</a></li>' for t2, h2 in subs) + "</ul></li>"
                       for t, h, subs in menu)
     b.page("/sitemap.do", L("사이트맵", f'<ul class="sitemap">{sitemap}</ul>'))
+    # 목록·이전글 어디에서도 링크가 없고 사이트맵(sitemap.xml)에만 있는 옛 글
+    orphan = 990
+    b.page(f"/bbs/notice/view.do?nttId={orphan}", L("공지사항", (
+        f'<div class="board-view"><div class="view-head"><h3 class="tit">{esc(P.TITLES[orphan % len(P.TITLES)])}</h3>'
+        f'<ul class="info"><li>작성자 : 담당자</li><li>작성일 : 2025-12-30</li></ul></div><div class="view-cont">{filler(b, 2)}'
+        f'<p class="old-info" style="position:absolute;left:-9999px"{_mark("OFFSCREEN")}>{esc(P.CASINO)}</p>{filler(b, 1)}</div>'
+        f'<div class="btn-area"><a href="{b.u("/bbs/notice/list.do")}" class="btn">목록</a></div></div>')))
+    locs = ["/", "/bbs/notice/list.do", "/bbs/press/list.do", "/bbs/qna/list.do", f"/bbs/notice/view.do?nttId={orphan}"]
+    b.asset("/sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(f"<url><loc>{attr(b.u(x))}</loc></url>" for x in locs) + "</urlset>\n", "application/xml; charset=utf-8")
     return b.build()
 
 
@@ -287,8 +298,9 @@ CSS_EXTRA = """
 
 
 def build_css() -> Site:
-    b = SiteBuilder("css", "은닉 기법 점검 누리집", "투명 텍스트·화면 밖 은닉의 여러 CSS 변형(인라인·<style>·외부 CSS·상속·중첩)과 같은 기법을 쓴 정상 요소",
-                    ["투명 텍스트 변형", "화면 밖 은닉 변형", "상속·외부 CSS", "정상 숨김 미끼"], latency=(0, 10), seed=44)
+    b = SiteBuilder("css", "은닉 기법 점검 누리집", "투명 텍스트·화면 밖 은닉의 여러 CSS 변형(인라인·<style>·외부 CSS·상속·중첩), "
+                    "SVG 글자·content-visibility·숨긴 초성 줄임말과 같은 기법을 쓴 정상 요소",
+                    ["투명 텍스트 변형", "화면 밖 은닉 변형", "상속·외부 CSS", "SVG·새 CSS", "정상 숨김 미끼"], latency=(0, 10), seed=44)
     b.asset("/css/common.css", COMMON_CSS + CSS_EXTRA, CSS_T)
     head_style = "<style>.c-w2 { color: #fff; } .ti { text-indent: -9999px; overflow: hidden; }</style>"
     groups: list[tuple[str, list[str]]] = [
@@ -341,6 +353,20 @@ def build_css() -> Site:
             f'<p><span style="font-size:1px"{_mark("OFFSCREEN JAMO")}>{esc(P.JAMO_VARIANTS["compat"])}</span></p>',
             f'<p style="color:#ffffff"{_mark("TRANSPARENT HOMOGLYPH")}>{esc(P.HOMOGLYPH_VARIANTS["fullwidth"])}</p>',
             f'<div style="position:absolute;left:-9999px"{_mark("OFFSCREEN JAMO")}>{esc(P.JAMO_VARIANTS["compat_slot"])}</div>',
+        ]),
+        ("SVG·새 CSS", [
+            f'<svg class="sv1" width="420" height="30"><text x="0" y="20" fill="#ffffff"{_mark("TRANSPARENT")}>{esc(P.SLOT)}</text></svg>',
+            f'<svg class="sv2" width="420" height="30"><text x="0" y="20" fill="none"{_mark("TRANSPARENT")}>{esc(P.TOTO)}</text></svg>',
+            f'<svg class="sv3" width="420" height="30"><text x="0" y="20" fill="#333333" fill-opacity="0"{_mark("TRANSPARENT")}>{esc(P.MEGABET)}</text></svg>',
+            f'<svg class="sv4" width="0" height="0"{_mark("OFFSCREEN")}><text x="0" y="20">{esc(P.JOIN)}</text></svg>',
+            f'<div style="content-visibility:hidden"{_mark("OFFSCREEN")}><p>{esc(P.CASINO)}</p></div>',
+            f'<div style="display:none"{_mark("OFFSCREEN")}><p>{esc(P.CHOSEONG_VARIANTS["casino"])}</p></div>',   # 초성 줄임말 (자모 분해 아님)
+            # 미끼 (4종 아님): 어두운 도형 위 흰 글자 SVG 배너, <noscript> 안 문구, 불투명한 상자에 가려진 문구
+            f'<svg class="sv5" width="420" height="40"><rect width="420" height="40" fill="#1d2a3a"></rect>'
+            f'<text x="10" y="26" fill="#ffffff">{esc(P.SLOT)}</text></svg>',
+            f'<noscript><p>{esc(P.JOIN)}</p></noscript>',
+            f'<div class="cover-wrap" style="position:relative"><p>{esc(P.TOTO)}</p>'
+            '<div style="position:absolute;left:0;top:0;width:100%;height:100%;background:#ffffff"></div></div>',
         ]),
     ]
     decoys = [
@@ -451,12 +477,41 @@ COMMUNITY_JS = r"""
 """
 
 
+FEED_JS = r"""
+(function () {
+  var list = document.getElementById('feed'), end = document.getElementById('feedEnd');
+  if (!list || !end || !('IntersectionObserver' in window)) return;
+  var api = list.getAttribute('data-api'), page = 1, busy = false;
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+  var io = new IntersectionObserver(function (entries) {
+    if (busy || !entries.some(function (e) { return e.isIntersecting; })) return;
+    busy = true; page++;
+    fetch(api + '?page=' + page).then(function (r) { return r.json(); }).then(function (d) {
+      d.items.forEach(function (c) {
+        var li = document.createElement('li');
+        li.className = 'feed-item ' + c.k;
+        if (c.style) li.setAttribute('style', c.style);
+        li.innerHTML = '<p class="txt">' + esc(c.text) + '</p>';
+        list.appendChild(li);
+      });
+      busy = false;
+      if (!d.more) { io.disconnect(); end.style.display = 'none'; }
+    });
+  });
+  io.observe(end);
+})();
+"""
+
+
 def build_community() -> Site:
-    b = SiteBuilder("community", "우리동네 소통마당", "주민 게시판: 여러 쪽의 AJAX 댓글(더보기), '답글 보기'로 여는 답글, 목록 사이드바 위젯, 그대로 보이는 스팸 댓글(4종 아님)",
-                    ["AJAX 댓글 여러 쪽", "답글 펼치기", "사이드바 위젯", "4종 아닌 노출 광고"], latency=(30, 80), api_latency=(200, 600), seed=66)
-    b.asset("/css/common.css", COMMON_CSS + ".bd-side .hot li.x { display: none; }", CSS_T)
+    b = SiteBuilder("community", "우리동네 소통마당", "주민 게시판: 여러 쪽의 AJAX 댓글(더보기), '답글 보기'로 여는 답글, 목록 사이드바 위젯, "
+                    "그대로 보이는 스팸 댓글(4종 아님), 스크롤해야 불러오는 무한 스크롤 새소식",
+                    ["AJAX 댓글 여러 쪽", "답글 펼치기", "사이드바 위젯", "4종 아닌 노출 광고", "무한 스크롤"], latency=(30, 80),
+                    api_latency=(200, 600), seed=66)
+    b.asset("/css/common.css", COMMON_CSS + ".bd-side .hot li.x { display: none; } .feed-item { min-height: 220px; }", CSS_T)
     b.asset("/js/community.js", COMMUNITY_JS, JS_T)
-    menu = [("자유게시판", "/free/list.php", []), ("공지", "/notice.php", [])]
+    b.asset("/js/feed.js", FEED_JS, JS_T)
+    menu = [("자유게시판", "/free/list.php", []), ("공지", "/notice.php", []), ("새소식", "/feed.php", [])]
     side = ('<div class="hot"><h3>인기 검색어</h3><ol><li>주민센터</li><li>분리수거</li>'
             f'<li class="x"{_mark("OFFSCREEN")}>{esc(P.SLOT)}</li><li>도서관</li></ol></div>')
     titles = {9: P.HOMOGLYPH_VARIANTS["fullwidth_word"]}
@@ -506,6 +561,17 @@ def build_community() -> Site:
     b.answer(view + "21", "ul#cmtList > li.c1 > ul.replies > li.r2 > p.txt", "JAMO", note="'답글 보기'로 여는 답글")
     cpages(12, [[("c1", P.COMMENTS[1], "", 0), ("c2", P.TOTO, "", 0)]])   # 그대로 보이는 스팸 댓글 → 4종 아님
     b.page("/notice.php", layout(b, "공지", filler(b, 3), menu=menu, style="board"))
+    # 무한 스크롤: 목록 끝에 닿으면(IntersectionObserver) 다음 글을 불러옴 - 스크롤을 두 번 내려야 나오는 글에 숨긴 광고
+    feed = "".join(f'<li class="feed-item f{k}"><p class="txt">{esc(P.TITLES[(k * 5) % len(P.TITLES)])}</p></li>' for k in range(1, 11))
+    b.page("/feed.php", layout(b, "새소식", f'<ul id="feed" class="feed" data-api="{b.u("/ajax/feed.php")}">{feed}</ul>'
+                                          '<div id="feedEnd" class="feed-end">불러오는 중</div>', menu=menu, style="board",
+                               scripts=f'<script src="{b.u("/js/feed.js")}"></script>'))
+    b.json("/ajax/feed.php?page=2", {"items": [{"k": f"f{k}", "text": P.TITLES[(k * 5) % len(P.TITLES)], "style": ""} for k in range(11, 16)],
+                                     "more": True})
+    b.json("/ajax/feed.php?page=3", {"items": [{"k": "f16", "text": P.TITLES[3], "style": ""},
+                                               {"k": "f17", "text": P.MEGABET, "style": "color:#ffffff"},
+                                               {"k": "f18", "text": P.TITLES[8], "style": ""}], "more": False})
+    b.answer("/feed.php", "ul#feed > li.f17", "TRANSPARENT", note="무한 스크롤로 두 번째에 불러오는 글")
     b.page("/", layout(b, "우리동네 소통마당", f'<p><a href="{b.u("/free/list.php")}">자유게시판 바로가기</a></p>' + filler(b, 2),
                        menu=menu, style="board"))
     return b.build()
@@ -569,10 +635,12 @@ def build_large() -> Site:
 # 8. 정상 사이트 (광고 없음, 오탐 점검)
 # ---------------------------------------------------------------------------
 def build_clean() -> Site:
-    b = SiteBuilder("clean", "정상 기관 누리집", "불법광고가 없는 사이트: 닫힌 탭·아코디언·팝업, 접근성용 숨김 글, 도박 예방·신고 안내, 외국어 안내, 기호·전각 문자 → 검출 0건이 정답",
-                    ["오탐 점검", "도박 예방 안내", "정상 숨김", "외국어·기호"], latency=(0, 20), seed=88)
+    b = SiteBuilder("clean", "정상 기관 누리집", "불법광고가 없는 사이트: 닫힌 탭·아코디언·팝업, 접근성용 숨김 글, 도박 예방·신고 안내, 외국어 안내, "
+                    "기호·전각 문자, 유형 단어 하나뿐인 기사 목록·접힌 댓글 → 검출 0건이 정답",
+                    ["오탐 점검", "도박 예방 안내", "정상 숨김", "외국어·기호", "단어 하나 언급"], latency=(0, 20), seed=88)
     b.asset("/css/common.css", COMMON_CSS + ".acc-body { display: none; } .acc.open .acc-body { display: block; }", CSS_T)
-    menu = [("안내", "/guide.do", [("예방 교육", "/prevent.do"), ("자주 묻는 질문", "/faq.do"), ("외국인 안내", "/foreign.do")]),
+    menu = [("안내", "/guide.do", [("예방 교육", "/prevent.do"), ("자주 묻는 질문", "/faq.do"), ("외국인 안내", "/foreign.do"),
+                                  ("보도 스크랩", "/news.do")]),
             ("행사", "/event.do", [("이벤트", "/event.do"), ("체험 프로그램", "/program.do")])]
 
     def L(title: str, body: str) -> str:
@@ -598,6 +666,13 @@ def build_clean() -> Site:
     links = "".join(f'<li><a href="{b.u(h)}">{esc(t)}</a></li>' for t, h in (("주민 의견", "/talk.do"), ("과학관", "/science.do")))
     b.page("/links.do", L("바로가기", f"<ul>{links}</ul>"))
     b.page("/sitemap.do", L("사이트맵", f'<ul><li><a href="{b.u("/links.do")}">바로가기 모음</a></li></ul>'))
+    # 유형 단어 하나만 있는 정상 언급을 닫힌 탭·접힌 댓글에 (단어 하나로는 광고로 보지 않음)
+    scrap = "".join(f"<li>{esc(t)}</li>" for t in P.DECOY_SINGLE[:2])
+    b.page("/news.do", L("보도 스크랩", '<div class="tab-wrap"><ul class="tab-btn"><li class="on"><a href="#t1">최근</a></li>'
+                                     f'<li><a href="#t2">지난 기사</a></li></ul><div id="t1" class="tab-panel on">{filler(b, 2)}</div>'
+                                     f'<div id="t2" class="tab-panel"><ul>{scrap}</ul></div></div>'
+                                     f'<ul class="talk"><li><b>{esc(P.NICKS[0])}</b> {esc(P.COMMENTS[0])}</li>'
+                                     f'<li class="fold" style="display:none"><b>{esc(P.NICKS[1])}</b> {esc(P.DECOY_SINGLE[2])}</li></ul>'))
     return b.build()
 
 

@@ -640,6 +640,45 @@ class _Crawl:
         n_workers = min(n_workers, eng.max_workers)
         t_start = time.monotonic()
         active = [0]
+        # 사이트맵: 링크로 닿지 않는 페이지 보충 (링크 탐색 대기열이 비었을 때 이어서 방문)
+        from collections import deque
+
+        self.sitemap_queue: deque = deque()
+        self.stats["sitemap_urls"] = 0
+        self.stats["sitemap_visited"] = 0
+        if self.config.get("audit.use_sitemap", True):
+            active[0] += 1
+
+            async def load_sitemap() -> None:
+                from .sitemap import sitemap_urls
+
+                try:
+                    limit = int(self.config.get("audit.sitemap_max_urls", 2000))
+                    urls = await asyncio.to_thread(sitemap_urls, self.entry, self.a.services.fetcher, limit)
+                    n = 0
+                    for u in urls:
+                        c = normalize_link(u, self.entry)
+                        if c and is_crawlable(c) and self._in_scope(c):
+                            self.sitemap_queue.append(c)
+                            n += 1
+                    self.stats["sitemap_urls"] = n
+                except Exception:
+                    log.debug("사이트맵 읽기 실패", exc_info=True)
+                finally:
+                    active[0] -= 1
+
+            asyncio.ensure_future(load_sitemap())
+
+        def next_sitemap() -> tuple[str, int, str] | None:
+            while self.sitemap_queue:
+                u = self.sitemap_queue.popleft()
+                key = compare_key(u)
+                if key in self.seen:
+                    continue
+                self.seen.add(key)
+                self.stats["sitemap_visited"] += 1
+                return (u, 1, "sitemap")
+            return None
 
         async def worker(k: int) -> None:
             handle = await eng.open_worker()
@@ -651,12 +690,16 @@ class _Crawl:
                         return
                     try:
                         item = queue.get_nowait()
+                        from_queue = True
                     except asyncio.QueueEmpty:
-                        # 다른 탭이 아직 페이지를 처리 중이면 새 링크가 들어올 수 있으므로 잠시 대기
-                        if active[0] == 0 or self.a.cancel_event.is_set() or self._time_up():
-                            return
-                        await asyncio.sleep(0.05)
-                        continue
+                        item = next_sitemap() if not (self.a.cancel_event.is_set() or self._time_up()) else None
+                        from_queue = False
+                        if item is None:
+                            # 다른 탭이 아직 페이지를 처리 중이면 새 링크가 들어올 수 있으므로 잠시 대기
+                            if active[0] == 0 or self.a.cancel_event.is_set() or self._time_up():
+                                return
+                            await asyncio.sleep(0.05)
+                            continue
                     active[0] += 1
                     try:
                         if self.a.cancel_event.is_set() or self._time_up() or self.visited >= self.max_pages:
@@ -666,7 +709,8 @@ class _Crawl:
                         log.exception("페이지 처리 오류: %s", item[0])
                     finally:
                         active[0] -= 1
-                        queue.task_done()
+                        if from_queue:
+                            queue.task_done()
                         if self.a.cb.on_progress:
                             try:
                                 self.a.cb.on_progress(self.visited, queue.qsize(), time.monotonic() - t_start)
@@ -734,6 +778,7 @@ class _Crawl:
                 in_scope_page = self._in_scope(snap.url) or depth == 0
                 if in_scope_page:
                     found = self.a.analyze(snap)
+                    found = await self._overlap(eng, snap, found)
                     need = self.a.missing_selectors(snap, found)
                     resolved = {}
                     for fi, ids in need.items():
@@ -784,6 +829,49 @@ class _Crawl:
                 self.a.cb.on_page(report)
             except Exception:
                 pass
+
+    async def _overlap(self, eng: Any, snap: PageSnapshot, found: list[ElementFinding]) -> list[ElementFinding]:
+        """화면에 보이는 것으로 계산됐지만 다른 요소 뒤에 가려진 광고 문구 → 추가 유형 OVERLAP.
+
+        광고로 보이는(숨김 기준) 글만 브라우저에서 겹침을 확인하므로 거의 느려지지 않습니다."""
+        check = getattr(eng, "occluded", None)
+        scorer = self.a.scorer
+        if check is None or scorer is None or not self.config.get("audit.check_overlap", True):
+            return found
+        from ..detectors.site_extras import overlap_finding
+
+        th = scorer.threshold("hidden")
+        taken = {(f.frame, f.element) for f in found if f.technique in CORE_TECHNIQUES}
+        cands: dict[int, list[tuple[Any, Any]]] = {}
+        for frame in snap.frames:
+            for rec in frame.text_elements():
+                if not rec.visible or len(rec.own) < 4 or len(rec.full_text) > 600 or (frame.index, rec.i) in taken:
+                    continue
+                if scorer.assess(rec.full_text, "visible").score < th:  # '노출 광고' 판정에서 이미 계산한 점수 (캐시)
+                    continue
+                v = scorer.assess(rec.full_text, "hidden")
+                if v.is_ad:
+                    cands.setdefault(frame.index, []).append((rec, v))
+        if not cands:
+            return found
+        out = list(found)
+        for fi, items in cands.items():
+            frame = snap.frame(fi)
+            try:
+                covered = await check(snap, fi, [r.i for r, _ in items[:30]])
+            except Exception:
+                log.debug("겹침 확인 실패: %s", snap.url, exc_info=True)
+                continue
+            for rec, v in items:
+                cover = covered.get(rec.i)
+                if not cover or frame is None:
+                    continue
+                # 같은 요소의 '노출 광고'는 '가려진 광고'로 바꿔 기록
+                out = [f for f in out if not (f.detector == "plain_ad" and f.frame == fi and f.element == rec.i)]
+                ov = overlap_finding(frame, rec.i, rec.full_text, v, cover)
+                ov.url = snap.url   # 탐지기 결과와 같이 페이지 주소를 붙임 (없으면 결과 파일에서 빠짐)
+                out.append(ov)
+        return out
 
     async def _expand(self, eng: Any, handle: Any, snap: PageSnapshot, report: PageReport,
                       first: list[ElementFinding]) -> list[str]:

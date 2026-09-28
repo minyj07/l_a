@@ -62,6 +62,9 @@ def test_ad_text_is_limited_to_guide_examples():
     for v in list(P.JAMO_VARIANTS.values()) + list(P.HOMOGLYPH_VARIANTS.values()) + list(P.MIXED.values()):
         n = compose_jamo(normalize(v))
         assert any(n == b or n.replace(" ", "") == b.replace(" ", "") for b in bases) or "벤트" in n, v
+    # 초성 줄임말: 예시 문구의 한 단어를 초성만 남긴 것
+    for v in P.CHOSEONG_VARIANTS.values():
+        assert any(v == P.choseong(t, [w]) for t in P.PLAIN for w in t.split()), v
 
 
 def test_server_routes(server):
@@ -108,10 +111,13 @@ def test_static_bench_and_scoring_cache(server, tmp_path, monkeypatch):
 
     cfg = _cfg(engine="static")
     cache: dict = {}
-    res = run_bench(cfg, ["css", "clean"], server=server, cache=cache, out_root=tmp_path)
+    res = run_bench(cfg, ["css", "gov", "clean"], server=server, cache=cache, out_root=tmp_path)
     css = res.site("css")
     assert css.answers == len(bench.get_site("css").answers)
     assert css.tp >= css.answers - 2 and css.fp <= 1, (css.misses, css.false_positives)
+    # 누리시청: 목록에서 링크가 끊기고 사이트맵(sitemap.xml)에만 있는 옛 글까지
+    gov = res.site("gov")
+    assert gov.tp == gov.answers and gov.fp == 0, (gov.misses, gov.false_positives)
     assert res.site("clean").fp == 0, res.site("clean").false_positives
     assert res.total.score > 80
     # 두 번째 채점은 캐시로 (선택자 비교를 다시 하지 않음)
@@ -183,6 +189,16 @@ def test_browser_bench_script_links_and_late_text(server, tmp_path):
     assert egov.tp == egov.answers == 6, (egov.misses, egov.false_positives)
     assert egov.fp == 0 and egov.pages >= 55
     assert res.site("clean").fp == 0, res.site("clean").false_positives
+
+
+@pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
+def test_browser_bench_infinite_scroll_and_replies(server, tmp_path):
+    """무한 스크롤로 두 번째에 불러오는 글(동시에 여러 탭으로 점검), 여러 쪽 AJAX 댓글·답글."""
+    from nuriguard.site.tuning import run_bench
+
+    res = run_bench(_cfg(engine="browser"), ["community"], server=server, out_root=tmp_path)
+    com = res.site("community")
+    assert com.tp == com.answers and com.fp == 0, (com.misses, com.false_positives)
 
 
 @pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")

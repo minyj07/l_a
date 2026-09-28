@@ -190,6 +190,15 @@ audit:
   # '더보기'·'이전 댓글' 버튼으로 같은 페이지에 덧붙는 댓글·목록을 불러와 새로 생긴 요소만 추가 분석
   expand_more: true
   max_more_clicks: 5
+  # 스크롤해야 불러오는 글(무한 스크롤·지연 불러오기): 스크롤에 반응하는 긴 페이지만 한 화면씩 내려 불러온 뒤 분석
+  scroll_load: true
+  scroll_max_steps: 12            # 한 번에 내려 보는 화면 수
+  scroll_rounds: 3                # 새로 불러온 만큼 이어서 내려 보는 횟수 (무한 스크롤의 다음 글 묶음)
+  # 사이트맵(robots.txt 의 Sitemap:, /sitemap.xml)에 있는 주소도 방문 - 목록에서 링크가 끊긴 옛 글 (링크 탐색이 끝난 뒤)
+  use_sitemap: true
+  sitemap_max_urls: 2000
+  # 보이는 광고 문구가 다른 요소(불투명한 상자·이미지) 뒤에 가려졌는지 확인 → 추가 유형 OVERLAP
+  check_overlap: true
   # 판정 기준
   opacity_threshold: 0.1          # 이 값 미만 opacity → 투명 텍스트
   contrast_threshold: 1.15        # 글자색·배경색 명암 대비가 이 값 이하 → 투명 텍스트
@@ -200,6 +209,9 @@ audit:
   ad_thresholds: {hidden: 0.22, obfuscated: 0.22, visible: 0.5, attribute: 0.3, comment: 0.3, ocr: 0.25, link: 0.3}
   # 기준보다 이만큼 낮은 점수까지는 '애매한 후보'로 모아 sLLM 으로 재확인
   gray_margin: 0.12
+  # 숨기거나 변형한 문구라도 유형 단어(카지노·토토 등)가 하나뿐이고 광고 신호·연락 채널이 없으면 광고 대신 애매한 후보로
+  # (접힌 댓글의 '카지노 관련 기사 봤어요' 같은 정상 언급 오탐 방지). 점수가 이 값 이상이면 단어 하나여도 광고, 0 = 규칙 끔
+  single_term_max: 0.3
   llm_verify: true
   llm_threshold: 0.5
   llm_budget_sec: 90
