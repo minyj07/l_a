@@ -41,7 +41,7 @@ PAGES = [
     ("puzzle", "탐지기 관리", "탐지기 관리",
      "탐지 알고리즘(플러그인)을 추가·제거하고, 사용 여부·가중치·옵션을 바꾸고 계약 검증을 실행합니다."),
     ("chart-column", "검증", "검증",
-     "정답 데이터셋으로 정밀도·재현율과 탐지기별 기여도를 측정하고 가중치 보정을 계산합니다."),
+     "벤치마크 사이트로 사이트 점검 성능을 채점하고 추천 설정을 찾습니다. 정답 데이터셋으로 페이지 판정 성능도 측정합니다."),
     ("settings", "설정", "설정", "점검 방식·결과 파일 위치·OCR·sLLM 등 프로그램 설정을 바꿉니다."),
     ("scroll-text", "로그", "로그", "프로그램 동작 기록입니다. 문제가 생기면 이 내용을 함께 전달해 주세요."),
 ]
@@ -261,6 +261,7 @@ class MainWindow(QMainWindow):
             if self.eval_tab.worker:
                 self.eval_tab.worker.cancel()
         logging.getLogger().removeHandler(self.handler)
+        self.eval_tab.bench.shutdown()
         self.audit_tab._stop_test_site()
         self.state.shutdown()
         event.accept()

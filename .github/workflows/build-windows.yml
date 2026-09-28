@@ -169,6 +169,15 @@ jobs:
             Stop-Process -Id $site.Id -Force -ErrorAction SilentlyContinue
           }
 
+      - name: 설치본 동작 확인 (벤치마크 사이트 - 스크립트 링크·AJAX 댓글·iframe·정상 사이트, Edge)
+        shell: pwsh
+        run: |
+          $out = & dist\NuriGuard\nuriguard-cli.exe bench --sites egov,frames,clean --no-llm --channel msedge --json | Out-String
+          $r = $out | ConvertFrom-Json
+          $r.sites | Format-Table id, tp, answers, fp, elapsed_sec, pages, error
+          foreach ($s in $r.sites) { foreach ($m in $s.misses) { Write-Host "미탐 $($s.id) $($m.technique) $($m.url) $($m.location)" } }
+          if ($r.total.fp -ne 0 -or $r.total.tp -ne $r.total.answers) { Write-Error "벤치마크 채점 이상: tp=$($r.total.tp)/$($r.total.answers) fp=$($r.total.fp)"; exit 1 }
+
       - name: 설치본 동작 확인 (콘솔 없는 GUI 실행 파일에서 sLLM·OCR·브라우저)
         shell: pwsh
         run: |

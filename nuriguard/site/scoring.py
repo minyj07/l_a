@@ -45,14 +45,17 @@ FIND_FRAME_JS = r"""(part) => {
   }
   if (found.length !== 1) return { count: found.length };
   const all = Array.from(document.getElementsByTagName('*'));
-  return { count: 1, index: all.indexOf(found[0]) };
+  const p = [];
+  for (let x = found[0]; x && x.parentElement; x = x.parentElement) p.push(Array.prototype.indexOf.call(x.parentElement.children, x));
+  return { count: 1, index: all.indexOf(found[0]), path: p.reverse().join('/') };
 }"""
 
+# 요소 식별: 문서 뿌리부터의 자식 순번 경로 ('더보기'로 뒤에 요소가 붙어도 앞선 요소의 값은 그대로)
 QUERY_JS = r"""(sel) => {
   let list;
   try { list = Array.from(document.querySelectorAll(sel)); } catch (e) { return { error: 'bad selector' }; }
-  const all = Array.from(document.getElementsByTagName('*'));
-  return { count: list.length, indexes: list.slice(0, 5).map((e) => all.indexOf(e)) };
+  const path = (e) => { const p = []; for (let x = e; x && x.parentElement; x = x.parentElement) p.push(Array.prototype.indexOf.call(x.parentElement.children, x)); return p.reverse().join('/'); };
+  return { count: list.length, indexes: list.slice(0, 5).map(path) };
 }"""
 
 
@@ -240,7 +243,7 @@ class BrowserResolver:
     async def _resolve(self, page: Any, location: str) -> Any:
         parts = [p.strip() for p in location.split(">>>")]
         frame = page.main_frame
-        chain: list[int] = []
+        chain: list[str] = []
         for part in parts[:-1]:
             try:
                 info = await frame.evaluate(FIND_FRAME_JS, part)
@@ -261,7 +264,7 @@ class BrowserResolver:
                     break
             if child is None:
                 return "iframe 문서를 찾지 못함"
-            chain.append(idx)
+            chain.append(str(info.get("path") or idx))
             frame = child
         try:
             res = await frame.evaluate(QUERY_JS, parts[-1])
@@ -271,7 +274,16 @@ class BrowserResolver:
             return "선택자 문법 오류"
         if res.get("count") != 1:
             return f"요소를 특정할 수 없음 ({res.get('count', 0)}개)"
-        return (tuple(chain), int(res["indexes"][0]))
+        return (tuple(chain), str(res["indexes"][0]))
+
+
+def _lxml_path(el: Any) -> str:
+    p = []
+    while el is not None and el.getparent() is not None:
+        par = el.getparent()
+        p.append([c for c in par if isinstance(c.tag, str)].index(el))
+        el = par
+    return "/".join(str(i) for i in reversed(p))
 
 
 class StaticResolver:
@@ -298,7 +310,7 @@ class StaticResolver:
 
         parts = [p.strip() for p in location.split(">>>")]
         cur_url = url
-        chain: list[int] = []
+        chain: list[str] = []
         for part in parts[:-1]:
             d = self._doc(cur_url)
             if d is None:
@@ -314,8 +326,7 @@ class StaticResolver:
                 found = [e for e in (xp(doc) if xp is not None else []) if getattr(e, "tag", "") in ("iframe", "frame")]
             if len(found) != 1:
                 return f"iframe 을 특정할 수 없음 ({len(found)}개)"
-            allel = [e for e in doc.iter() if isinstance(e.tag, str)]
-            chain.append(allel.index(found[0]))
+            chain.append(_lxml_path(found[0]))
             cur_url = urljoin(base, found[0].get("src") or "")
         d = self._doc(cur_url)
         if d is None:
@@ -330,8 +341,7 @@ class StaticResolver:
             return "선택자 오류"
         if len(found) != 1:
             return f"요소를 특정할 수 없음 ({len(found)}개)"
-        allel = [e for e in doc.iter() if isinstance(e.tag, str)]
-        return (tuple(chain), allel.index(found[0]))
+        return (tuple(chain), _lxml_path(found[0]))
 
     def resolve_all(self, requests: dict[str, set[str]]) -> dict[tuple[str, str], Any]:
         return {(url, loc): self.resolve(url, loc) for url, locs in requests.items() for loc in locs}
@@ -341,7 +351,9 @@ class StaticResolver:
 # 채점
 # ---------------------------------------------------------------------------
 def score(submission: dict[str, Any] | str | Path, answers: list[Answer], config: Any = None,
-          resolver: str = "browser", elapsed_sec: float | None = None) -> ScoreReport:
+          resolver: str = "browser", elapsed_sec: float | None = None,
+          cache: dict[tuple[str, str, str], Any] | None = None) -> ScoreReport:
+    """cache: 같은 사이트를 여러 번 채점할 때 (채점 방식, 페이지, 선택자) → 요소 결과를 재사용 (벤치마크·추천 설정 찾기용)."""
     subs, errors, meta = load_submission(submission)
     rep = ScoreReport(answers=len(answers), schema_errors=errors[:50])
     rep.submitted = len((json.loads(Path(submission).read_text(encoding="utf-8-sig")) if not isinstance(submission, dict) else submission).get("findings") or [])
@@ -399,21 +411,40 @@ def score(submission: dict[str, Any] | str | Path, answers: list[Answer], config
             requests.setdefault(url, set()).add(s.location)
             for a in cands:
                 requests[url].add(a.location)
-        if requests and resolver == "static":
+        missing = requests
+        if cache is not None and requests:
+            missing = {}
+            for url, locs in requests.items():
+                for loc in locs:
+                    hit = cache.get((resolver, compare_key(url), loc))
+                    if hit is not None:
+                        element_of[(url, loc)] = hit
+                    else:
+                        missing.setdefault(url, set()).add(loc)
+            rep.resolver = resolver
+        found: dict[tuple[str, str], Any] = {}
+        used = resolver
+        if missing and resolver == "static":
             from ..config import Config
 
-            element_of = StaticResolver(config or Config()).resolve_all(requests)
+            found = StaticResolver(config or Config()).resolve_all(missing)
             rep.resolver = "static"
-        elif requests:
+        elif missing:
             from ..config import Config
 
             try:
-                element_of = asyncio.run(BrowserResolver(config or Config()).resolve_all(requests))
+                found = asyncio.run(BrowserResolver(config or Config()).resolve_all(missing))
                 rep.resolver = "browser"
             except Exception as exc:
                 rep.notes.append(f"브라우저를 쓸 수 없어 정적 HTML 로 요소를 비교했습니다: {str(exc)[:120]}")
-                element_of = StaticResolver(config or Config()).resolve_all(requests)
-                rep.resolver = "static"
+                found = StaticResolver(config or Config()).resolve_all(missing)
+                rep.resolver = used = "static"
+        element_of.update(found)
+        if cache is not None:
+            # 요소를 찾은 결과만 저장 (못 찾은 경우는 늦게 나타나는 요소일 수 있어 다음에 다시 확인)
+            for (url, loc), v in found.items():
+                if isinstance(v, tuple):
+                    cache[(used, compare_key(url), loc)] = v
         for si, s in pending:
             key = compare_key(s.url)
             url = url_for_key.get(key)

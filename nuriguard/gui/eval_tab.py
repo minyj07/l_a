@@ -1,4 +1,8 @@
-"""검증 탭: 정답 데이터셋으로 성능 측정 → 탐지기별 기여도 → 가중치 보정 → 기준선 비교, ML 분류기 학습."""
+"""검증 탭.
+
+- 사이트 점검 · 추천 설정: 벤치마크 사이트로 사이트 점검 채점, 추천 설정 찾기 (bench_panel.py)
+- 페이지 판정 데이터셋: 정답 데이터셋으로 성능 측정 → 탐지기별 기여도 → 가중치 보정 → 기준선 비교, ML 분류기 학습
+"""
 
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ from ..evaluation.evaluator import EvalReport, Evaluator, apply_tuning, load_bas
 from ..evaluation.report import render_eval_html
 from ..ml.train import train_ngram
 from . import theme
+from .bench_panel import BenchPanel
 from .detectors_tab import open_path
 from .state import AppState
 from .workers import Worker, start_worker
@@ -64,8 +69,18 @@ class EvalTab(QWidget):
         self._build()
 
     def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.sections = QTabWidget()
+        self.sections.setObjectName("segTabs")
+        self.sections.setDocumentMode(True)
+        self.bench = BenchPanel(self.state)
+        self.sections.addTab(self.bench, "사이트 점검 · 추천 설정")
+        dataset_page = QWidget()
+        self.sections.addTab(dataset_page, "페이지 판정 데이터셋")
+        outer.addWidget(self.sections)
+        root = QVBoxLayout(dataset_page)
+        root.setContentsMargins(0, 14, 0, 0)
         root.setSpacing(14)
         box = QGroupBox("정답 데이터셋")
         bl = QVBoxLayout(box)

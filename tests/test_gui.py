@@ -49,6 +49,38 @@ def test_main_window_scan(app):
     w.close()
 
 
+def test_bench_panel(app, tmp_path, monkeypatch):
+    """검증 화면: 벤치마크 사이트 채점 → 추천 설정 찾기(작은 설정 목록) → 결과 표."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    from nuriguard.gui.main_window import MainWindow
+    from nuriguard.site import tuning
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(tuning, "PARAMS", [
+        tuning.Param("audit.ad_thresholds.hidden", "숨긴 문구 판정 기준", tuning._v("audit.ad_thresholds.hidden", 0.9), ("css",))])
+    w = MainWindow()
+    cfg = w.state.config
+    cfg.set_runtime("llm.enabled", False)
+    cfg.set_runtime("audit.engine", "static")
+    p = w.eval_tab.bench
+    assert w.eval_tab.sections.count() == 2 and p.site_table.rowCount() == 8
+    for r in range(p.site_table.rowCount()):
+        it = p.site_table.item(r, 0)
+        it.setCheckState(Qt.Checked if it.data(Qt.UserRole) in ("css", "clean") else Qt.Unchecked)
+    assert p.selected_sites() == ["css", "clean"]
+    p._run("bench")
+    _wait(app, lambda: not w.state.busy, timeout=180)
+    assert p.result is not None and p.site_res.rowCount() == 2
+    assert "채점 완료" in p.status.text()
+    p._run("tune")
+    _wait(app, lambda: not w.state.busy, timeout=240)
+    assert p.report is not None and p.rec_table.rowCount() == 1
+    assert p.trial_table.rowCount() == 2 and p.btn_report.isEnabled()
+    w.close()
+
+
 def test_audit_tab_test_site(app, tmp_path, monkeypatch):
     """사이트 점검 탭: 내장 테스트 사이트 점검 → 결과 표 → 상태 관리 → 자동 채점."""
     from PySide6.QtWidgets import QMessageBox
