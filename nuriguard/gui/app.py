@@ -77,23 +77,22 @@ def main() -> int:
     ensure_std_streams()
     if len(sys.argv) >= 4 and sys.argv[1] == "--selftest":
         return _selftest(sys.argv[2], sys.argv[3])
-    from PySide6.QtGui import QFont, QIcon
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .. import APP_NAME, app_paths
     from ..envfile import load_env
     from .main_window import MainWindow
+    from .theme import apply_theme
 
     _file_logging()
     load_env()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
+    apply_theme(app)
     icon = app_paths.resources_dir() / "icon.png"
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
-    if sys.platform.startswith("win"):
-        app.setFont(QFont("Malgun Gothic", 9))
     win = MainWindow()
     win.show()
     return app.exec()

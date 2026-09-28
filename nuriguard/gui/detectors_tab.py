@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
 from .. import app_paths
 from ..core.detector import PLUGIN_KIND_LABELS
 from ..evaluation.validator import validate_plugin
+from . import theme
 from .state import AppState
 from .workers import Worker, start_worker
 
@@ -102,12 +104,15 @@ class DetectorsTab(QWidget):
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
         info = QLabel(
             "탐지 알고리즘을 켜고 끄거나 가중치를 바꿀 수 있습니다. 다른 사람이 만든 알고리즘(.py 파일, 폴더, .zip)은 "
             "'플러그인 추가'로 넣으면 자동으로 계약 검증이 실행됩니다. 추가 후에는 '검증' 탭에서 정답 데이터로 "
             "성능 변화(기여도)를 확인하세요."
         )
         info.setWordWrap(True)
+        info.setObjectName("hint")
         root.addWidget(info)
 
         split = QSplitter(Qt.Vertical)
@@ -118,7 +123,9 @@ class DetectorsTab(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for col, w in enumerate([44, 190, 140, 100, 80, 150, 60, 70, 70, 90]):
+        theme.style_table(self.table, 40)
+        self.table.setWordWrap(False)
+        for col, w in enumerate([52, 190, 140, 100, 96, 150, 60, 70, 70, 90]):
             self.table.setColumnWidth(col, w)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         split.addWidget(self.table)
@@ -130,7 +137,7 @@ class DetectorsTab(QWidget):
         self.options = QPlainTextEdit()
         self.options.setPlaceholderText("탐지기를 선택하세요")
         ol.addWidget(self.options)
-        b = QPushButton("옵션 저장")
+        b = theme.set_variant(QPushButton("옵션 저장"), "secondary", "save")
         b.clicked.connect(self._save_options)
         ol.addWidget(b)
         ll.addWidget(opt_box, 1)
@@ -148,11 +155,12 @@ class DetectorsTab(QWidget):
         root.addWidget(split, 1)
 
         btns = QHBoxLayout()
-        add_btn = QPushButton("플러그인 추가 ▼")
+        add_btn = QPushButton("플러그인 추가")
         add_menu = QMenu(self)
         add_menu.addAction("파일 (.py / .zip)…").triggered.connect(lambda: self._add_plugin(folder=False))
         add_menu.addAction("폴더…").triggered.connect(lambda: self._add_plugin(folder=True))
         add_btn.setMenu(add_menu)
+        theme.set_variant(add_btn, "primary", "plus")
         btns.addWidget(add_btn)
         for text, slot in (
             ("선택 플러그인 제거", self._remove_plugin),
@@ -163,12 +171,11 @@ class DetectorsTab(QWidget):
             ("선택 검증", self._validate_selected),
             ("전체 검증", self._validate_all),
         ):
-            bt = QPushButton(text)
+            bt = theme.set_variant(QPushButton(text), "secondary")
             bt.clicked.connect(slot)
             btns.addWidget(bt)
         btns.addStretch(1)
-        save = QPushButton("변경 저장")
-        save.setStyleSheet("QPushButton{font-weight:bold;}")
+        save = theme.set_variant(QPushButton("변경 저장"), "primary", "save")
         save.clicked.connect(self._save)
         btns.addWidget(save)
         root.addLayout(btns)
@@ -189,6 +196,7 @@ class DetectorsTab(QWidget):
             cl.setContentsMargins(0, 0, 0, 0)
             self.table.setCellWidget(row, 0, cell)
             spin = QDoubleSpinBox()
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons)  # 표 안에서는 화살표 없이 (입력·마우스 휠로 조절)
             spin.setRange(0.0, 1.0)
             spin.setSingleStep(0.05)
             spin.setDecimals(2)

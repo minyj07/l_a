@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -40,9 +41,11 @@ from PySide6.QtWidgets import (
 
 from .. import app_paths
 from ..site.model import TECHNIQUE_LABELS, SiteFinding
-from ..site.report import COLORS, STATUS_LABELS, TECHNIQUE_HELP, export_csv, export_html, export_xlsx, technique_label
+from ..site.report import STATUS_LABELS, TECHNIQUE_HELP, export_csv, export_html, export_xlsx, technique_label
+from . import theme
 from .detectors_tab import open_path
 from .state import AppState
+from .theme import STATUS_COLORS, TECH_COLORS, C, Card, Pill, PillDelegate, StatCard
 from .workers import Worker, start_worker
 
 MODES = [("balanced", "균형 (권장)"), ("fast", "빠름 (sLLM·OCR 끔)"), ("thorough", "정밀 (느림)")]
@@ -103,7 +106,9 @@ class FindingModel(QAbstractTableModel):
             if c == 0:
                 return f.id or "-"
             if c == 1:
-                return technique_label(f)
+                if role == Qt.ToolTipRole or f.technique == "ETC":
+                    return technique_label(f)
+                return TECHNIQUE_LABELS.get(f.technique, f.technique)
             if c == 2:
                 return f.url if role == Qt.ToolTipRole else _short_url(f.url)
             if c == 3:
@@ -116,15 +121,21 @@ class FindingModel(QAbstractTableModel):
                 return STATUS_LABELS.get(f.status, f.status)
             if c == 7:
                 return CHANGE_LABELS.get(f.detail.get("change", ""), "")
-        if role == Qt.ForegroundRole and c == 1:
-            return QColor(COLORS.get(f.technique, "#475467"))
-        if role == Qt.ForegroundRole and c == 7 and f.detail.get("change") in ("new", "reappeared"):
-            return QColor("#d92d20")
-        if role == Qt.BackgroundRole:
+        if role == PillDelegate.PILL_ROLE:
+            if c == 1:
+                return TECH_COLORS.get(f.technique, TECH_COLORS["ETC"])
+            if c == 6:
+                return STATUS_COLORS.get(f.status, STATUS_COLORS["new"])
+            return None
+        if role == Qt.ForegroundRole:
+            if c == 7 and f.detail.get("change") in ("new", "reappeared"):
+                return QColor(C.DANGER)
             if f.status == "false_positive":
-                return QColor(235, 235, 235)
-            if f.status == "resolved":
-                return QColor(220, 250, 230)
+                return QColor(C.TEXT_4)
+            if c in (0, 5, 7):
+                return QColor(C.TEXT_3)
+            if c == 3:
+                return QColor(C.TEXT_2)
         if role == Qt.UserRole:
             return f
         return None
@@ -189,140 +200,202 @@ class AuditTab(QWidget):
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
+
+        # ── 1. 주소 입력 카드 ──────────────────────────────────────────
+        hero = Card(margins=(20, 18, 20, 16), spacing=12)
+        lab = QLabel("점검할 사이트 주소 (진입 URL)")
+        lab.setObjectName("fieldLabel")
+        hero.lay.addWidget(lab)
         top = QHBoxLayout()
-        lab = QLabel("점검할 사이트 주소")
-        lab.setStyleSheet("font-weight:bold")
-        top.addWidget(lab)
+        top.setSpacing(10)
         self.url = QLineEdit()
-        self.url.setPlaceholderText("예) https://www.example.go.kr/  (진입 URL 하나만 입력하면 하위 페이지·게시글·댓글·iframe 까지 자동 탐색)")
+        self.url.setObjectName("urlInput")
+        self.url.setPlaceholderText("예) https://www.example.go.kr/")
+        self.url.setToolTip("주소 하나만 넣으면 하위 페이지·게시글·댓글·iframe 까지 자동으로 탐색합니다.")
+        self.url.addAction(theme.icon("globe", C.TEXT_3, 18), QLineEdit.LeadingPosition)
+        self.url.setClearButtonEnabled(True)
         self.url.returnPressed.connect(self.start)
-        f = self.url.font()
-        f.setPointSize(f.pointSize() + 2)
-        self.url.setFont(f)
         top.addWidget(self.url, 1)
         self.mode = QComboBox()
+        self.mode.setProperty("size", "lg")
+        self.mode.setMinimumWidth(190)
+        self.mode.setToolTip("균형: 애매한 문구만 sLLM 으로 재확인 · 빠름: sLLM·OCR 끔 · 정밀: 페이지를 더 오래 기다림")
         for key, label in MODES:
             self.mode.addItem(label, key)
         top.addWidget(self.mode)
-        self.btn_start = QPushButton("탐지 시작")
-        self.btn_start.setStyleSheet("QPushButton{background:#1570ef;color:white;font-weight:bold;padding:6px 18px}"
-                                     "QPushButton:disabled{background:#98a2b3}")
+        self.btn_start = theme.set_variant(QPushButton("탐지 시작"), "primary", "play", size="lg")
+        self.btn_start.setMinimumWidth(128)
         self.btn_start.clicked.connect(self.start)
         top.addWidget(self.btn_start)
-        self.btn_stop = QPushButton("중지")
+        self.btn_stop = theme.set_variant(QPushButton("중지"), "secondary", "square", size="lg")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop)
         top.addWidget(self.btn_stop)
-        root.addLayout(top)
+        hero.lay.addLayout(top)
 
         st = QHBoxLayout()
+        st.setSpacing(10)
+        self.status_icon = QLabel()
+        self.status_icon.setFixedSize(18, 18)
+        st.addWidget(self.status_icon, 0, Qt.AlignTop)
         self.status = QLabel("대기 중 · 주소를 입력하고 [탐지 시작]을 누르세요.")
+        self.status.setObjectName("statusText")
+        self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         st.addWidget(self.status, 1)
-        self.elapsed = QLabel("")
-        self.elapsed.setStyleSheet("font-weight:bold;font-size:14px")
-        st.addWidget(self.elapsed)
+        self.elapsed = Pill("")
+        self.elapsed.setVisible(False)
+        st.addWidget(self.elapsed, 0, Qt.AlignTop)
+        hero.lay.addLayout(st)
         self.progress = QProgressBar()
-        self.progress.setMaximumWidth(220)
         self.progress.setTextVisible(False)
         self.progress.setRange(0, 1)
-        st.addWidget(self.progress)
-        root.addLayout(st)
+        self.progress.setValue(0)
+        hero.lay.addWidget(self.progress)
+        root.addWidget(hero)
+        self._set_status_icon("idle")
 
+        # ── 2. 유형별 요약 카드 (누르면 그 유형만 보기) ────────────────
         cards = QHBoxLayout()
-        self.cards: dict[str, QLabel] = {}
+        cards.setSpacing(12)
+        self.cards: dict[str, StatCard] = {}
         for key in (*CORE, "ETC", "PAGES"):
-            label = TECHNIQUE_LABELS.get(key, "점검 페이지") if key != "ETC" else "추가 유형"
-            w = QLabel()
-            w.setAlignment(Qt.AlignCenter)
-            w.setMinimumWidth(120)
-            color = COLORS.get(key, "#344054")
-            w.setStyleSheet(f"border:1px solid #eaecf0;border-radius:8px;padding:6px;color:{color}")
-            w.setProperty("label", label)
-            cards.addWidget(w)
-            self.cards[key] = w
+            label = TECHNIQUE_LABELS.get(key, "") if key in CORE else ("추가 유형" if key == "ETC" else "점검 페이지")
+            code = key if key != "PAGES" else "방문한 페이지"
+            card = StatCard(key, label, code)
+            card.setToolTip(TECHNIQUE_HELP.get(key, "") if key != "PAGES" else "점검한 페이지 목록 보기")
+            card.clicked.connect(lambda k=key: self._card_clicked(k))
+            cards.addWidget(card)
+            self.cards[key] = card
         root.addLayout(cards)
         self._set_cards({})
 
+        # ── 3. 결과 목록 (왼쪽) + 상세 (오른쪽) ─────────────────────────
         split = QSplitter(Qt.Horizontal)
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
+        split.setChildrenCollapsible(False)
+        left = Card(margins=(16, 14, 16, 12), spacing=10)
         frow = QHBoxLayout()
+        frow.setSpacing(8)
         self.filter_tech = QComboBox()
-        self.filter_tech.addItem("모든 유형", "")
+        self.filter_tech.setMinimumWidth(190)
+        self.filter_tech.addItem(theme.icon("filter", C.TEXT_3, 16), "모든 유형", "")
         for t in CORE:
-            self.filter_tech.addItem(f"{TECHNIQUE_LABELS[t]} ({t})", t)
-        self.filter_tech.currentIndexChanged.connect(lambda _i: self.proxy.set(technique=self.filter_tech.currentData()))
+            self.filter_tech.addItem(theme.icon(theme.TECH_ICONS[t], TECH_COLORS[t][0], 16), f"{TECHNIQUE_LABELS[t]} ({t})", t)
+        self.filter_tech.currentIndexChanged.connect(self._filter_changed)
         frow.addWidget(self.filter_tech)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("검색 (주소·위치·문구)")
+        self.search.setPlaceholderText("주소·위치·문구로 검색")
+        self.search.addAction(theme.icon("search", C.TEXT_3, 16), QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
         frow.addWidget(self.search, 1)
         self.hide_fp = QCheckBox("오탐 숨기기")
         self.hide_fp.toggled.connect(self._hide_fp_changed)
         frow.addWidget(self.hide_fp)
-        ll.addLayout(frow)
+        left.lay.addLayout(frow)
 
         self.inner = QTabWidget()
+        self.inner.setObjectName("segTabs")
+        self.inner.setDocumentMode(True)
         self.model = FindingModel()
         self.proxy = FindingFilter()
         self.proxy.setSourceModel(self.model)
         self.table = self._make_view(self.proxy)
-        self.inner.addTab(self.table, "검출 결과 (4종 · result.json)")
+        self.inner.addTab(self.table, "검출 결과 · result.json")
         self.extra_model = FindingModel()
         self.extra_proxy = FindingFilter()
         self.extra_proxy.setSourceModel(self.extra_model)
         self.extra_table = self._make_view(self.extra_proxy)
-        self.inner.addTab(self.extra_table, "추가 유형 (result_extra.json)")
+        self.inner.addTab(self.extra_table, "추가 유형 · result_extra.json")
         self.pages_table = QTableWidget(0, 5)
+        self.pages_table.setObjectName("flatTable")
         self.pages_table.setHorizontalHeaderLabels(["페이지", "제목", "4종", "추가", "비고"])
         self.pages_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.pages_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.pages_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.pages_table.cellDoubleClicked.connect(self._page_open)
+        theme.style_table(self.pages_table, 34)
         self.inner.addTab(self.pages_table, "점검한 페이지")
         self.history = QTableWidget(0, 6)
+        self.history.setObjectName("flatTable")
         self.history.setHorizontalHeaderLabels(["점검 시각", "진입 URL", "4종", "추가", "소요(초)", "폴더"])
         self.history.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.history.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.history.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.history.setToolTip("두 번 누르면 그 점검 결과를 다시 불러옵니다.")
         self.history.cellDoubleClicked.connect(self._history_open)
+        theme.style_table(self.history, 34)
         self.inner.addTab(self.history, "점검 이력")
-        ll.addWidget(self.inner, 1)
+        left.lay.addWidget(self.inner, 1)
         split.addWidget(left)
 
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
+        right = Card(margins=(18, 16, 18, 14), spacing=10)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.detail_tech = Pill("")
+        self.detail_state = Pill("")
+        head.addWidget(self.detail_tech)
+        head.addWidget(self.detail_state)
+        head.addStretch(1)
+        self.detail_id = QLabel("")
+        self.detail_id.setObjectName("hint")
+        head.addWidget(self.detail_id)
+        right.lay.addLayout(head)
         self.detail = QTextBrowser()
+        self.detail.setObjectName("detail")
         self.detail.setOpenExternalLinks(True)
-        rl.addWidget(self.detail, 1)
-        brow = QHBoxLayout()
-        for text, slot in (("선택자 복사", self._copy_selector), ("페이지 열기", self._open_page), ("근거 화면", self._evidence),
-                           ("불법광고 확인", lambda: self._set_status("confirmed")), ("오탐", lambda: self._set_status("false_positive")),
-                           ("조치 완료", lambda: self._set_status("resolved")), ("메모", self._memo)):
-            b = QPushButton(text)
+        self.detail.document().setDocumentMargin(2)
+        right.lay.addWidget(self.detail, 1)
+        acts = QGridLayout()
+        acts.setHorizontalSpacing(8)
+        acts.setVerticalSpacing(8)
+        self.detail_buttons: list[QPushButton] = []
+        for i, (text, ic, variant, slot, tip) in enumerate((
+            ("선택자 복사", "copy", "secondary", self._copy_selector, "위치(CSS 선택자)를 클립보드에 복사"),
+            ("페이지 열기", "external-link", "secondary", self._open_page, "브라우저에서 해당 페이지 열기"),
+            ("근거 화면", "scan-eye", "secondary", self._evidence, "숨김을 풀고 강조한 화면을 저장해 보여 줌"),
+            ("불법광고 확인", "shield-alert", "danger", lambda: self._set_status("confirmed"), "처리 상태: 불법광고 확인"),
+            ("오탐", "ban", "secondary", lambda: self._set_status("false_positive"), "처리 상태: 오탐 (다음 점검에도 이어서 표시)"),
+            ("조치 완료", "circle-check-big", "success", lambda: self._set_status("resolved"), "처리 상태: 조치 완료"),
+        )):
+            b = theme.set_variant(QPushButton(text), variant, ic)
+            b.setToolTip(tip)
             b.clicked.connect(slot)
-            brow.addWidget(b)
-        rl.addLayout(brow)
+            acts.addWidget(b, i // 3, i % 3)
+            self.detail_buttons.append(b)
+        b = theme.set_variant(QPushButton("메모"), "ghost", "sticky-note")
+        b.setToolTip("처리 메모 남기기")
+        b.clicked.connect(self._memo)
+        acts.addWidget(b, 2, 0, 1, 3)
+        self.detail_buttons.append(b)
+        right.lay.addLayout(acts)
         split.addWidget(right)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
+        split.setSizes([760, 480])
         root.addWidget(split, 1)
+        self._show_empty_detail()
 
+        # ── 4. 내보내기·검증 ───────────────────────────────────────────
         bottom = QHBoxLayout()
-        for text, slot in (("결과 폴더 열기", self._open_folder), ("result.json 보기", self._open_result),
-                           ("보고서(HTML)", self._report_html), ("엑셀로 내보내기", self._export_xlsx),
-                           ("CSV", self._export_csv)):
-            b = QPushButton(text)
+        bottom.setSpacing(8)
+        for text, ic, slot, tip in (("결과 폴더", "folder-open", self._open_folder, "result.json 이 있는 폴더 열기"),
+                                    ("result.json", "file-json", self._open_result, "result.json 파일 열기"),
+                                    ("보고서", "file-text", self._report_html, "HTML 보고서 만들기 (보고·결재용)"),
+                                    ("엑셀", "file-spreadsheet", self._export_xlsx, "엑셀 파일로 내보내기"),
+                                    ("CSV", "file-down", self._export_csv, "CSV 파일로 내보내기")):
+            b = theme.set_variant(QPushButton(text), "ghost", ic)
+            b.setToolTip(tip)
             b.clicked.connect(slot)
             bottom.addWidget(b)
         bottom.addStretch(1)
-        b = QPushButton("정답셋 채점…")
+        b = theme.set_variant(QPushButton("정답셋 채점"), "secondary", "clipboard-check")
         b.setToolTip("result.json 을 정답 파일과 비교해 정답 검출 수·정확도·예상 점수를 계산합니다.")
         b.clicked.connect(self._score_dialog)
         bottom.addWidget(b)
-        b = QPushButton("테스트 사이트로 검증")
+        b = theme.set_variant(QPushButton("테스트 사이트로 검증"), "secondary", "flask-conical")
         b.setToolTip("프로그램에 들어 있는 테스트 사이트(정답 32건)를 실행해 점검하고 바로 채점합니다.\n탐지기를 추가·수정한 뒤 성능을 확인할 때 사용하세요.")
         b.clicked.connect(self._test_site)
         bottom.addWidget(b)
@@ -330,22 +403,65 @@ class AuditTab(QWidget):
 
     def _make_view(self, proxy: QSortFilterProxyModel) -> QTableView:
         v = QTableView()
+        v.setObjectName("flatTable")
         v.setModel(proxy)
         v.setSortingEnabled(True)
         v.setSelectionBehavior(QAbstractItemView.SelectRows)
         v.setSelectionMode(QAbstractItemView.SingleSelection)
         v.setEditTriggers(QAbstractItemView.NoEditTriggers)
         v.setWordWrap(False)
-        v.verticalHeader().setVisible(False)
+        v.setTextElideMode(Qt.ElideMiddle)
+        theme.style_table(v, 38)
+        pill = PillDelegate(v)
+        v.setItemDelegateForColumn(1, pill)
+        v.setItemDelegateForColumn(6, pill)
+        tail = theme.ElideDelegate(v, Qt.ElideLeft)
+        v.setItemDelegateForColumn(2, tail)
+        v.setItemDelegateForColumn(3, tail)
+        v.setItemDelegateForColumn(4, theme.ElideDelegate(v, Qt.ElideRight))
         h = v.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.Interactive)
         h.setStretchLastSection(False)
-        for col, w in enumerate((60, 150, 170, 260, 260, 60, 90, 50)):
+        h.setMinimumSectionSize(48)
+        for col, w in enumerate((58, 118, 150, 210, 200, 60, 92, 48)):
             v.setColumnWidth(col, w)
+        for col in (2, 3, 4):  # 페이지·위치·근거 원문이 남는 폭을 나눠 가짐 (전체 내용은 오른쪽 상세에)
+            h.setSectionResizeMode(col, QHeaderView.Stretch)
+        v.setColumnHidden(5, True)  # 신뢰도는 상세 보기에 표시
+        v.sortByColumn(0, Qt.AscendingOrder)
         v.selectionModel().currentRowChanged.connect(self._row_changed)
         v.setContextMenuPolicy(Qt.CustomContextMenu)
         v.customContextMenuRequested.connect(self._context_menu)
         return v
+
+    def _filter_changed(self, _i: int) -> None:
+        t = self.filter_tech.currentData() or ""
+        self.proxy.set(technique=t)
+        for key, card in self.cards.items():
+            card.set_active(bool(t) and key == t)
+
+    def _card_clicked(self, key: str) -> None:
+        if key in CORE:
+            cur = self.filter_tech.currentData() or ""
+            idx = self.filter_tech.findData("" if cur == key else key)
+            self.filter_tech.setCurrentIndex(max(0, idx))
+            self.inner.setCurrentWidget(self.table)
+        elif key == "ETC":
+            self.inner.setCurrentWidget(self.extra_table)
+        else:
+            self.inner.setCurrentWidget(self.pages_table)
+
+    def _set_status_icon(self, kind: str) -> None:
+        name, color = {"idle": ("info", C.TEXT_3), "running": ("loader-circle", C.PRIMARY),
+                       "done": ("circle-check-big", C.SUCCESS), "error": ("circle-alert", C.DANGER)}.get(kind, ("info", C.TEXT_3))
+        self.status_icon.setPixmap(theme.pixmap(name, color, 18))
+
+    def _set_elapsed(self, text: str, state: str) -> None:
+        self.elapsed.setText(text)
+        self.elapsed.setVisible(bool(text))
+        self.elapsed.setProperty("state", state)
+        fg, bg = {"running": (C.PRIMARY, C.PRIMARY_SOFT), "done": (C.SUCCESS, C.SUCCESS_SOFT)}.get(state, (C.TEXT_2, C.HOVER))
+        self.elapsed.set_colors(fg, bg)
 
     def _search_changed(self, text: str) -> None:
         self.proxy.set(text=text)
@@ -356,11 +472,8 @@ class AuditTab(QWidget):
         self.extra_proxy.set(hide_fp=on)
 
     def _set_cards(self, counts: dict[str, int]) -> None:
-        for key, w in self.cards.items():
-            n = counts.get(key, 0)
-            sub = key if key in CORE or key == "ETC" else ""
-            w.setText(f"<div style='font-size:20px;font-weight:bold'>{n}</div><div>{w.property('label')}</div>"
-                      + (f"<div style='font-size:10px;color:#667085'>{sub}</div>" if sub else ""))
+        for key, card in self.cards.items():
+            card.set_value(counts.get(key, 0))
 
     def _counts(self) -> dict[str, int]:
         c: dict[str, int] = {}
@@ -396,7 +509,7 @@ class AuditTab(QWidget):
         self.pages = []
         self.visited = 0
         self.result = None
-        self.detail.clear()
+        self._show_empty_detail()
         self._set_cards({})
         cfg = self._config_for_run()
         registry = self.state.registry
@@ -433,7 +546,8 @@ class AuditTab(QWidget):
         self.t0 = time.monotonic()
         self._timer.start(100)
         self.status.setText("탐지 중… 브라우저를 준비하고 있습니다.")
-        self.elapsed.setStyleSheet("font-weight:bold;font-size:14px;color:#1570ef")
+        self._set_status_icon("running")
+        self._set_elapsed("0.0초", "running")
 
     def stop(self) -> None:
         if self.worker is not None:
@@ -441,7 +555,7 @@ class AuditTab(QWidget):
             self.status.setText("중지하는 중… 지금까지 찾은 결과로 result.json 을 만듭니다.")
 
     def _tick(self) -> None:
-        self.elapsed.setText(f"{time.monotonic() - self.t0:6.1f}초")
+        self.elapsed.setText(f"{time.monotonic() - self.t0:.1f}초")
 
     def _on_message(self, level: str, msg: str) -> None:
         if level == "status" and self.running:
@@ -477,8 +591,8 @@ class AuditTab(QWidget):
             if name == "done":
                 self._timer.stop()
                 el = info.get("elapsed_sec", 0.0)
-                self.elapsed.setText(f"{el:.1f}초")
-                self.elapsed.setStyleSheet("font-weight:bold;font-size:14px;color:#067647")
+                self._set_elapsed(f"탐지 완료 {el:.1f}초", "done")
+                self._set_status_icon("done")
                 path = info.get("result_path", "")
                 self.status.setText(f"탐지 완료 · 4종 {info.get('findings', 0)}건 · 추가 유형 {info.get('extra_findings', 0)}건 · "
                                     f"result.json: {path}")
@@ -493,6 +607,7 @@ class AuditTab(QWidget):
 
     def _on_failed(self, msg: str) -> None:
         self._end()
+        self._set_status_icon("error")
         self._stop_test_site()
         QMessageBox.critical(self, "점검 실패", msg)
 
@@ -516,6 +631,9 @@ class AuditTab(QWidget):
             msg += f"\n오류: {result.error}"
         if result.cancelled:
             msg = "중지됨 · " + msg
+        self._set_status_icon("error" if result.error else "done")
+        if self.elapsed.property("state") != "done":
+            self._set_elapsed(f"탐지 완료 {result.elapsed_sec:.1f}초", "done")
         if result.timed_out:
             msg += " (시간 예산 초과로 일부만 점검)"
         cmp = result.stats.get("compare")
@@ -544,27 +662,75 @@ class AuditTab(QWidget):
             return None
         return view.model().data(idx, Qt.UserRole)
 
+    def _show_empty_detail(self) -> None:
+        self.detail_tech.setVisible(False)
+        self.detail_state.setVisible(False)
+        self.detail_id.setText("")
+        for b in getattr(self, "detail_buttons", []):
+            b.setEnabled(False)
+        img = theme.asset_png("list-checks", C.TEXT_4, 40)
+        self.detail.setHtml(
+            f"<div align='center' style='margin-top:70px'><img src='{_e(QUrl.fromLocalFile(img).toString())}' width='40' height='40'></div>"
+            f"<p align='center' style='font-size:15px;font-weight:700;color:{C.TEXT_2};margin-top:14px'>검출 항목을 선택하세요</p>"
+            f"<p align='center' style='color:{C.TEXT_3};line-height:150%'>목록에서 항목을 고르면 근거 원문·위치·판단 근거와<br>"
+            "조치 방법이 여기에 표시됩니다.</p>")
+
     def _row_changed(self, cur: QModelIndex, _prev: QModelIndex) -> None:
         f = cur.model().data(cur, Qt.UserRole) if cur.isValid() else None
         if f is None:
             return
-        color = COLORS.get(f.technique, "#475467")
-        terms = ", ".join(f.terms[:8])
-        self.detail.setHtml(
-            f"<h3 style='color:{color}'>{_e(technique_label(f))}</h3>"
-            f"<p style='color:#475467'>{_e(TECHNIQUE_HELP.get(f.technique, ''))}</p>"
-            f"<p><b>페이지</b><br><a href='{_e(f.url)}'>{_e(f.url)}</a><br><span style='color:#667085'>{_e(f.page_title)}</span></p>"
-            + (f"<p><b>iframe 문서</b><br>{_e(f.frame_url)}</p>" if f.frame_url and f.frame_url != f.url else "")
-            + f"<p><b>위치 (CSS 선택자)</b><br><code>{_e(f.location)}</code></p>"
-            f"<p><b>근거 원문</b><br><span style='background:#fef3f2'>{_e(f.evidence_text)}</span></p>"
-            f"<p><b>판단 근거</b><br>{_e(f.reason)}</p>"
-            + (f"<p><b>키워드</b> {_e(terms)}</p>" if terms else "")
-            + f"<p style='color:#667085'>탐지기: {_e(f.detector)} · 신뢰도 {f.confidence:.2f}"
-            + (f" · 광고 점수 {float(f.detail.get('ad_score')):.2f}" if f.detail.get("ad_score") is not None else "")
-            + (f" · sLLM {float(f.detail.get('llm')):.2f}" if f.detail.get("llm") is not None else "")
-            + (f" · 유형 {_e(f.category)}" if f.category else "") + "</p>"
-            f"<p><b>처리 상태</b> {_e(STATUS_LABELS.get(f.status, f.status))}" + (f" · 메모: {_e(f.memo)}" if f.memo else "") + "</p>"
-        )
+        fg, soft = TECH_COLORS.get(f.technique, TECH_COLORS["ETC"])
+        sfg, sbg = STATUS_COLORS.get(f.status, STATUS_COLORS["new"])
+        self.detail_tech.setText(technique_label(f))
+        self.detail_tech.set_colors(fg, soft)
+        self.detail_tech.setVisible(True)
+        self.detail_state.setText(STATUS_LABELS.get(f.status, f.status))
+        self.detail_state.set_colors(sfg, sbg)
+        self.detail_state.setVisible(True)
+        self.detail_id.setText(f.id or "")
+        for b in self.detail_buttons:
+            b.setEnabled(True)
+
+        def label(text: str) -> str:
+            return f"<p style='margin:14px 0 4px 0;font-size:12px;font-weight:600;color:{C.TEXT_3}'>{text}</p>"
+
+        def box(inner: str, bg: str, color: str = C.TEXT, mono: bool = False) -> str:
+            family = "font-family:Consolas,'Cascadia Mono',monospace;font-size:12px;" if mono else ""
+            return (f"<table width='100%' cellspacing='0' cellpadding='9' style='background-color:{bg};border:0'>"
+                    f"<tr><td style='{family}color:{color}'>{inner}</td></tr></table>")
+
+        chips = " ".join(f"<span style='background-color:{C.HOVER};color:{C.TEXT_2}'>&nbsp;{_e(t)}&nbsp;</span>"
+                         for t in f.terms[:10])
+        meta = [f"탐지기 {_e(f.detector)}", f"신뢰도 {f.confidence:.2f}"]
+        if f.detail.get("ad_score") is not None:
+            meta.append(f"광고 점수 {float(f.detail.get('ad_score')):.2f}")
+        if f.detail.get("llm") is not None:
+            meta.append(f"sLLM {float(f.detail.get('llm')):.2f}")
+        if f.category:
+            meta.append(f"분류 {_e(f.category)}")
+        change = CHANGE_LABELS.get(f.detail.get("change", ""), "")
+        if change:
+            meta.append(f"이전 점검 대비 {change}")
+        html_parts = [
+            f"<p style='margin:2px 0 0 0;color:{C.TEXT_2};line-height:150%'>{_e(TECHNIQUE_HELP.get(f.technique, ''))}</p>",
+            label("페이지"),
+            f"<p style='margin:0'><a href='{_e(f.url)}' style='color:{C.PRIMARY};text-decoration:none'>{_e(f.url)}</a></p>",
+        ]
+        if f.page_title:
+            html_parts.append(f"<p style='margin:2px 0 0 0;color:{C.TEXT_3}'>{_e(f.page_title)}</p>")
+        if f.frame_url and f.frame_url != f.url:
+            html_parts += [label("iframe 문서"), f"<p style='margin:0;color:{C.TEXT_2}'>{_e(f.frame_url)}</p>"]
+        html_parts += [
+            label("위치 (CSS 선택자)"), box(_e(f.location), C.SUBTLE, C.TEXT, mono=True),
+            label("근거 원문"), box(_e(f.evidence_text), soft, C.TEXT),
+            label("판단 근거"), f"<p style='margin:0;color:{C.TEXT_2};line-height:150%'>{_e(f.reason)}</p>",
+        ]
+        if chips:
+            html_parts += [label("키워드"), f"<p style='margin:0;line-height:190%'>{chips}</p>"]
+        if f.memo:
+            html_parts += [label("메모"), box(_e(f.memo), C.WARNING_SOFT, C.TEXT)]
+        html_parts.append(f"<p style='margin:16px 0 0 0;font-size:12px;color:{C.TEXT_3}'>{' · '.join(meta)}</p>")
+        self.detail.setHtml("".join(html_parts))
 
     def _context_menu(self, pos: Any) -> None:
         f = self._current()

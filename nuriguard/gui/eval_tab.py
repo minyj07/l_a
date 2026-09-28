@@ -33,6 +33,7 @@ from ..evaluation.dataset import load_dataset
 from ..evaluation.evaluator import EvalReport, Evaluator, apply_tuning, load_baseline, set_baseline
 from ..evaluation.report import render_eval_html
 from ..ml.train import train_ngram
+from . import theme
 from .detectors_tab import open_path
 from .state import AppState
 from .workers import Worker, start_worker
@@ -48,6 +49,12 @@ def _pct(v: Any) -> str:
     return "-" if v is None else f"{float(v) * 100:.1f}%"
 
 
+
+def _kpi_html(label: str, value: str) -> str:
+    return (f"<div style='color:{theme.C.TEXT_3};font-size:12px;font-weight:600'>{label}</div>"
+            f"<div style='color:{theme.C.TEXT};font-size:19px;font-weight:700'>{value}</div>")
+
+
 class EvalTab(QWidget):
     def __init__(self, state: AppState) -> None:
         super().__init__()
@@ -58,6 +65,8 @@ class EvalTab(QWidget):
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
         box = QGroupBox("정답 데이터셋")
         bl = QVBoxLayout(box)
         row = QHBoxLayout()
@@ -74,7 +83,7 @@ class EvalTab(QWidget):
         bl.addLayout(row)
         help_label = QLabel(DATASET_HELP)
         help_label.setWordWrap(True)
-        help_label.setStyleSheet("color:#667085")
+        help_label.setObjectName("hint")
         bl.addWidget(help_label)
         self.ds_info = QLabel("")
         bl.addWidget(self.ds_info)
@@ -87,10 +96,9 @@ class EvalTab(QWidget):
         self.tune.setChecked(True)
         ctl.addWidget(self.ablation)
         ctl.addWidget(self.tune)
-        self.btn_run = QPushButton("▶ 검증 실행")
-        self.btn_run.setStyleSheet("QPushButton{font-weight:bold;}")
+        self.btn_run = theme.set_variant(QPushButton("검증 실행"), "primary", "play")
         self.btn_run.clicked.connect(self.run)
-        self.btn_stop = QPushButton("■ 중지")
+        self.btn_stop = theme.set_variant(QPushButton("중지"), "secondary", "square")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(lambda: self.worker and self.worker.cancel())
         self.progress = QProgressBar()
@@ -104,9 +112,9 @@ class EvalTab(QWidget):
         names = [("f1", "F1"), ("precision", "정밀도"), ("recall", "재현율"), ("accuracy", "정확도"), ("fpr", "오탐률"),
                  ("auc", "AUC"), ("confusion", "TP/FP/TN/FN"), ("time", "처리시간 평균/p95/최대")]
         for i, (key, label) in enumerate(names):
-            box_k = QLabel(f"<small>{label}</small><br><b>-</b>")
-            box_k.setAlignment(Qt.AlignCenter)
-            box_k.setStyleSheet("QLabel{background:#f2f4f7;border-radius:6px;padding:6px;}")
+            box_k = QLabel(_kpi_html(label, "-"))
+            box_k.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            box_k.setObjectName("metric")
             self.kpis[key] = box_k
             kpi.addWidget(box_k, 0, i)
         root.addLayout(kpi)
@@ -237,7 +245,7 @@ class EvalTab(QWidget):
 
     # ------------------------------------------------------------------
     def _set_kpi(self, key: str, label: str, value: str) -> None:
-        self.kpis[key].setText(f"<small>{label}</small><br><b>{value}</b>")
+        self.kpis[key].setText(_kpi_html(label, value))
 
     def _render(self, rep: EvalReport, comparison: dict[str, Any] | None = None) -> None:
         o = rep.overall

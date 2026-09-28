@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from ..core.models import TargetResult
 from ..core.pipeline import Engine, ScanCallbacks, ScanSummary
 from ..exporters import export_results
+from . import theme
 from .state import AppState
 from .widgets import ResultFilterProxy, ResultTableModel, result_detail_html
 from .workers import Worker, start_worker
@@ -92,16 +93,19 @@ class ScanTab(QWidget):
     # ------------------------------------------------------------------
     def _build(self) -> None:
         root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(14)
 
         top = QHBoxLayout()
+        top.setSpacing(14)
         box_in = QGroupBox("검사 대상")
         lin = QVBoxLayout(box_in)
         self.input = InputEdit()
         lin.addWidget(self.input)
         row = QHBoxLayout()
-        for text, slot in (("파일 추가", self._add_files), ("폴더 추가", self._add_folder),
-                           ("URL 목록 불러오기", self._add_list), ("지우기", self.input.clear)):
-            b = QPushButton(text)
+        for text, ic, slot in (("파일 추가", "plus", self._add_files), ("폴더 추가", "folder", self._add_folder),
+                               ("URL 목록 불러오기", "list-checks", self._add_list), ("지우기", "x", self.input.clear)):
+            b = theme.set_variant(QPushButton(text), "secondary", ic)
             b.clicked.connect(slot)
             row.addWidget(b)
         row.addStretch(1)
@@ -146,16 +150,17 @@ class ScanTab(QWidget):
         root.addLayout(top)
 
         ctl = QHBoxLayout()
-        self.btn_start = QPushButton("▶ 탐지 시작")
-        self.btn_start.setMinimumHeight(34)
-        self.btn_start.setStyleSheet("QPushButton{font-weight:bold;}")
+        self.btn_start = theme.set_variant(QPushButton("탐지 시작"), "primary", "play")
+        self.btn_start.setMinimumWidth(120)
         self.btn_start.clicked.connect(self.start)
-        self.btn_stop = QPushButton("■ 중지")
+        self.btn_stop = theme.set_variant(QPushButton("중지"), "secondary", "square")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop)
         self.progress = QProgressBar()
         self.progress.setFormat("%v / %m")
+        self.progress.setTextVisible(False)
         self.status = QLabel("대기 중")
+        self.status.setObjectName("statusText")
         ctl.addWidget(self.btn_start)
         ctl.addWidget(self.btn_stop)
         ctl.addWidget(self.progress, 1)
@@ -174,6 +179,7 @@ class ScanTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.verticalHeader().setVisible(False)
         self.table.setTextElideMode(Qt.ElideMiddle)  # 긴 경로도 파일명이 보이도록
+        theme.style_table(self.table, 36)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         for col, w in enumerate([40, 70, 55, 110, 330, 200, 360, 70]):
@@ -193,13 +199,14 @@ class ScanTab(QWidget):
         self.only_illegal.toggled.connect(self.proxy.set_only_illegal)
         bottom.addWidget(self.only_illegal)
         bottom.addStretch(1)
-        self.btn_export = QPushButton("결과 저장 ▼")
+        self.btn_export = QPushButton("결과 저장")
         menu = QMenu(self)
         for label, fmt in (("Excel (.xlsx)", "xlsx"), ("CSV (.csv)", "csv"), ("HTML 보고서 (.html)", "html"), ("JSON (.json)", "json")):
             act = menu.addAction(label)
             act.triggered.connect(lambda _=False, f=fmt: self.export(f))
         self.btn_export.setMenu(menu)
-        clear = QPushButton("결과 지우기")
+        theme.set_variant(self.btn_export, "secondary", "download")
+        clear = theme.set_variant(QPushButton("결과 지우기"), "ghost", "trash-2")
         clear.clicked.connect(self.clear_results)
         bottom.addWidget(self.btn_export)
         bottom.addWidget(clear)
