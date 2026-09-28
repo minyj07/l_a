@@ -31,7 +31,7 @@ class BrowserEngine:
         self.config = config
         self.session = BrowserSession(config)
         self.label = ""
-        self.max_workers = int(config.get("audit.max_tabs", 8))
+        self.max_workers = int(config.get("audit.max_tabs", 12))
         self.clicked: set[str] = set()
 
     async def start(self) -> None:

@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       release_tag:
-        description: "릴리스 태그 (예: v0.2.0, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
+        description: "릴리스 태그 (예: v0.3.0, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
         type: string
         default: ""
   push:
@@ -168,6 +168,15 @@ jobs:
           } finally {
             Stop-Process -Id $site.Id -Force -ErrorAction SilentlyContinue
           }
+
+      - name: 설치본 동작 확인 (벤치마크 사이트 - 스크립트 링크·AJAX 댓글·iframe·정상 사이트, Edge)
+        shell: pwsh
+        run: |
+          $out = & dist\NuriGuard\nuriguard-cli.exe bench --sites egov,frames,clean --no-llm --channel msedge --json | Out-String
+          $r = $out | ConvertFrom-Json
+          $r.sites | Format-Table id, tp, answers, fp, elapsed_sec, pages, error
+          foreach ($s in $r.sites) { foreach ($m in $s.misses) { Write-Host "미탐 $($s.id) $($m.technique) $($m.url) $($m.location)" } }
+          if ($r.total.fp -ne 0 -or $r.total.tp -ne $r.total.answers) { Write-Error "벤치마크 채점 이상: tp=$($r.total.tp)/$($r.total.answers) fp=$($r.total.fp)"; exit 1 }
 
       - name: 설치본 동작 확인 (콘솔 없는 GUI 실행 파일에서 sLLM·OCR·브라우저)
         shell: pwsh

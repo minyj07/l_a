@@ -30,7 +30,7 @@ from ..core.registry import PluginRegistry
 from .adscore import AdScorer, AdVerdict
 from .model import CORE_TECHNIQUES, ETC, ElementFinding, PageSnapshot, SiteFinding
 from .result import EXTRA_FILE, RESULT_FILE, assign_ids, dedupe, make_meta, output_dir, write_json, write_results, build_document
-from .urls import alias_key, compare_key, in_scope, is_crawlable, normalize_link, strip_fragment, urls_from_script
+from .urls import alias_key, compare_key, date_step, in_scope, is_crawlable, normalize_link, urls_from_script
 
 log = logging.getLogger("nuriguard.site")
 
@@ -409,11 +409,13 @@ class SiteAuditor:
                     if self.cb.on_finding:
                         self.cb.on_finding(f)
             self._phase("extras_done", {"extra_findings": len(result.extra_findings)})
-        try:
-            self._compare_previous(result)
-        except Exception:
-            log.exception("이전 점검 비교 실패")
-        result.run_dir = str(self._save_history(result))
+        # 점검 이력 (벤치마크·추천 설정 찾기처럼 반복 실행할 때는 남기지 않음)
+        if self.config.get("audit.save_history", True):
+            try:
+                self._compare_previous(result)
+            except Exception:
+                log.exception("이전 점검 비교 실패")
+            result.run_dir = str(self._save_history(result))
         return result
 
     def _compare_previous(self, result: AuditResult) -> None:
@@ -596,6 +598,10 @@ class _Crawl:
         self.max_pages = int(self.config.get("audit.max_pages", 3000))
         self.max_depth = int(self.config.get("audit.max_depth", 50))
         self.keep_snapshots = bool(auditor.deferred) and bool(self.config.get("audit.run_deferred", True))
+        # 달력(이전 달·다음 달)처럼 날짜만 바뀌며 끝없이 이어지는 주소는 연속 N번까지만 따라감
+        self.max_date_hops = int(self.config.get("audit.max_date_hops", 12) or 0)
+        self.date_hops: dict[str, int] = {}
+        self.stats["date_hops_skipped"] = 0
 
     def _in_scope(self, url: str) -> bool:
         return any(in_scope(url, base, self.scope) for base in self.scope_urls)
@@ -615,8 +621,9 @@ class _Crawl:
         queue: asyncio.Queue = asyncio.Queue()
         self.seen.add(compare_key(self.entry))
         await queue.put((self.entry, 0, ""))
-        # 페이지 대기(네트워크) 시간이 대부분이라 코어 수의 2배까지 탭을 열어도 빨라짐 (최대 max_tabs)
-        n_workers = max(1, int(self.config.get("audit.concurrency", 0) or 0) or max(4, 2 * (os.cpu_count() or 2)))
+        # 페이지 대기(네트워크) 시간이 대부분이라 코어 수의 3배까지 탭을 열어도 빨라짐 (최대 max_tabs)
+        # (벤치마크 추천 설정 찾기: 4코어 PC 에서 8탭 → 12탭이 16% 빠르고 결과는 같음)
+        n_workers = max(1, int(self.config.get("audit.concurrency", 0) or 0) or max(4, 3 * (os.cpu_count() or 2)))
         n_workers = min(n_workers, eng.max_workers)
         t_start = time.monotonic()
         active = [0]
@@ -716,6 +723,12 @@ class _Crawl:
                 if key in self.seen:
                     continue
                 self.seen.add(key)
+                if self.max_date_hops and date_step(snap.url, link):
+                    hops = self.date_hops.get(compare_key(snap.url), 0) + 1
+                    if hops > self.max_date_hops:
+                        self.stats["date_hops_skipped"] += 1
+                        continue
+                    self.date_hops[key] = hops
                 if depth + 1 <= self.max_depth:
                     queue.put_nowait((link, depth + 1, snap.url))
         eng.detach(snap)

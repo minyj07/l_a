@@ -87,9 +87,13 @@ class _HiddenTechnique(ElementDetector):
             total = frame.total_text_len() or 1
             groups: dict[int, list[tuple[Any, str]]] = {}
             for rec in frame.text_elements():
-                for h in rec.hide:
-                    if h.technique == self.technique:
-                        groups.setdefault(h.origin, []).append((rec, h.reason))
+                own = [(h.origin, h.reason) for h in rec.hide if h.technique == self.technique]
+                if len(own) > 1:
+                    # 같은 글이 여러 요소의 숨김에 걸리면 바깥 요소만 (예: 높이 0·overflow:hidden 상자와 그 안의 글)
+                    origins = {o for o, _ in own}
+                    own = [(o, r) for o, r in own if not any(a in origins for a in frame.ancestors(o))]
+                for origin, reason in own:
+                    groups.setdefault(origin, []).append((rec, reason))
             found: list[ElementFinding] = []
             for oi, members in groups.items():
                 origin = frame.elements.get(oi)

@@ -171,6 +171,33 @@ def normalize_link(href: str, base: str) -> str:
     return strip_fragment(absu)
 
 
+# 달력·일정 주소의 날짜 쿼리 (예: ym=202610, year=2026&month=10, searchDate=2026-10-01)
+_DATE_KEY_RE = re.compile(r"^[a-z_]{0,8}?(year|yr|yyyy|month|mon|mm|ym|yymm|yyyymm|ymd|yyyymmdd|date|day|dd|dt|week)$", re.I)
+_DATE_VAL_RE = re.compile(r"^((19|20)\d{2}([-./]?\d{1,2}){0,2}|\d{1,2})$")
+
+
+def date_step(ref: str, link: str) -> bool:
+    """link 가 ref 와 날짜 값만 다른 주소인지 (달력의 '이전 달·다음 달' 링크처럼 끝없이 이어지는 주소 판별)."""
+    try:
+        a, b = urlsplit(ref), urlsplit(link)
+    except ValueError:
+        return False
+    if (a.hostname or "").lower() != (b.hostname or "").lower():
+        return False
+    qa = dict(parse_qsl(a.query, keep_blank_values=True))
+    qb = dict(parse_qsl(b.query, keep_blank_values=True))
+    if a.path.rstrip("/") == b.path.rstrip("/"):
+        diff = [k for k in set(qa) | set(qb) if qa.get(k) != qb.get(k)]
+        return bool(diff) and all(_DATE_KEY_RE.match(k) and _DATE_VAL_RE.match(qb.get(k) or qa.get(k) or "") for k in diff)
+    # 경로에 날짜가 들어간 달력: /calendar/2026/10 → /calendar/2026/11
+    pa, pb = a.path.strip("/").split("/"), b.path.strip("/").split("/")
+    if len(pa) != len(pb) or qa != qb:
+        return False
+    diff = [(x, y) for x, y in zip(pa, pb) if x != y]
+    return (bool(diff) and all(re.fullmatch(r"\d{1,8}", x) and re.fullmatch(r"\d{1,8}", y) for x, y in diff)
+            and any(re.fullmatch(r"(19|20)\d{2}(\d{2}){0,2}", s) for s in pb))
+
+
 # 목록 상태(쪽 번호·검색어·정렬 등)만 나타내는 쿼리 이름 - 같은 게시글을 여러 주소로 연결할 때 붙는 값
 LIST_STATE_PARAMS = {
     "page", "pageindex", "pageno", "pagenum", "pagenumber", "cpage", "curpage", "currpage", "currentpage", "npage",

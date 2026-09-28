@@ -6,6 +6,8 @@
     nuriguard-cli audit https://www.example.go.kr/ --answers 정답.json   # 점검 + 채점
     nuriguard-cli score result.json 정답.json                 # 결과 파일 채점
     nuriguard-cli testsite --port 8765                         # 검증용 테스트 사이트 실행
+    nuriguard-cli bench                                        # 벤치마크 사이트 8종으로 현재 설정 채점
+    nuriguard-cli tune --apply                                 # 추천 설정 찾기 → 설정에 저장
     nuriguard-cli scan https://www.example.go.kr/board/list --crawl --depth 1 --out 결과.xlsx
     nuriguard-cli scan 저장폴더\\ urls.txt --mode fast --out result.csv
     nuriguard-cli evaluate 검증데이터셋폴더 --set-baseline
@@ -402,6 +404,117 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_config(args: argparse.Namespace) -> Any:
+    from .config import Config
+
+    cfg = Config.load(args.config) if getattr(args, "config", None) else Config.load()
+    rt: dict[str, Any] = {"audit": {}}
+    if getattr(args, "no_llm", False):
+        rt["llm"] = {"enabled": False}
+    if getattr(args, "engine", None):
+        rt["audit"]["engine"] = args.engine
+    if getattr(args, "browser", None):
+        rt["audit"]["browser_path"] = args.browser
+    if getattr(args, "channel", None):
+        rt["audit"]["browser_channel"] = args.channel
+    return cfg.copy(rt)
+
+
+def _parse_sets(items: list[str] | None) -> dict[str, Any]:
+    import yaml
+
+    out: dict[str, Any] = {}
+    for it in items or []:
+        if "=" not in it:
+            raise ValueError(f"--set 은 '설정.키=값' 형식이어야 합니다: {it}")
+        k, v = it.split("=", 1)
+        out[k.strip()] = yaml.safe_load(v)
+    return out
+
+
+def cmd_benchsite(args: argparse.Namespace) -> int:
+    from .site import bench
+
+    if args.export:
+        paths = bench.export_answers(args.export, base=args.base or "{BASE}")
+        for p in paths:
+            print(p)
+        return 0
+    srv = bench.start(args.port, args.host, latency=not args.no_latency)
+    print(f"벤치마크 사이트: {srv.base}/  (Ctrl+C 로 종료)")
+    for sid, site in bench.all_sites().items():
+        sm = site.summary()
+        print(f"  {sid:<10} {site.entry_url(srv.base):<40} 정답 {sm['answers']:>3}건 · {sm['pages']:>3}쪽 · {site.name}")
+    print("정답 파일 저장: nuriguard-cli benchsite --export 폴더 --base " + srv.base)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        srv.shutdown()
+    return 0
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    from .site.tuning import run_bench
+
+    cfg = _bench_config(args)
+    sites = _split(args.sites)
+    overrides = _parse_sets(args.set)
+
+    def on_site(s: Any) -> None:
+        if not args.json and not args.quiet:
+            print(f"  {s.id:<10} 검출 {s.tp}/{s.answers} · 오탐 {s.fp} · {s.elapsed_sec:.1f}초", flush=True)
+
+    res = run_bench(cfg, sites, overrides=overrides, on_site=on_site)
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    print()
+    print(res.summary())
+    for s in res.sites:
+        for m in s.misses[:20]:
+            print(f"  미탐 {s.id:<10} {m['technique']:<11} {m['url']} | {m['location']}")
+        for f in s.false_positives[:20]:
+            print(f"  오탐 {s.id:<10} {f['technique']:<11} {f['url']} | {f['location']} ({f['reason']})")
+    return 0
+
+
+def cmd_tune(args: argparse.Namespace) -> int:
+    from .site.tuning import apply_recommendation, tune
+
+    cfg = _bench_config(args)
+    cancel = threading.Event()
+
+    def progress(done: int, total: int, msg: str) -> None:
+        if not args.json and not args.quiet:
+            print(f"  [{done}/{total}] {msg}", flush=True)
+
+    def on_log(msg: str) -> None:
+        if not args.json and not args.quiet:
+            print(msg, flush=True)
+
+    try:
+        rep = tune(cfg, "full" if args.full else "quick", _split(args.sites), cancel=cancel, progress=progress, on_log=on_log)
+    except KeyboardInterrupt:
+        cancel.set()
+        return 130
+    out = rep.save(Path(args.out).resolve() if args.out else None)
+    if args.json:
+        print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print()
+        print(rep.summary())
+        print(f"보고서: {out / 'report.html'}")
+    if args.apply and rep.recommended:
+        from .config import Config
+
+        user = Config.load(args.config) if args.config else Config.load()
+        apply_recommendation(user, rep.recommended)
+        p = user.save()
+        if not args.json:
+            print(f"추천 설정을 적용했습니다: {p}")
+    return 0
+
+
 def cmd_testsite(args: argparse.Namespace) -> int:
     from .site.testsite import start
 
@@ -456,6 +569,34 @@ def build_parser() -> argparse.ArgumentParser:
     ts.add_argument("--port", type=int, default=8765)
     ts.add_argument("--host", default="127.0.0.1")
     ts.set_defaults(func=cmd_testsite)
+
+    bs = sub.add_parser("benchsite", help="여러 형태의 벤치마크 사이트 8종 실행 (정답셋 포함)")
+    bs.add_argument("--port", type=int, default=8766)
+    bs.add_argument("--host", default="127.0.0.1")
+    bs.add_argument("--no-latency", action="store_true", help="응답 지연 흉내 끄기")
+    bs.add_argument("--export", help="사이트별 정답 파일(answers_<id>.json)을 이 폴더에 저장하고 종료")
+    bs.add_argument("--base", help="--export 때 정답 URL 앞에 붙일 주소 (기본: {BASE} 그대로)")
+    bs.set_defaults(func=cmd_benchsite)
+
+    for name, helptext in (("bench", "현재 설정으로 벤치마크 사이트를 점검·채점 (추정 점수)"),
+                           ("tune", "벤치마크 사이트로 추천 설정 찾기")):
+        bp = sub.add_parser(name, help=helptext)
+        bp.add_argument("--sites", help="사용할 사이트 ID (쉼표 구분, 기본: 모두)")
+        bp.add_argument("--no-llm", action="store_true", help="sLLM 재확인 끄기")
+        bp.add_argument("--engine", choices=["auto", "browser", "static"])
+        bp.add_argument("--browser", help="브라우저 실행 파일 경로")
+        bp.add_argument("--channel", choices=["msedge", "chrome", "chromium"])
+        bp.add_argument("--json", action="store_true")
+        bp.add_argument("--quiet", "-q", action="store_true")
+        bp.add_argument("--config", help="설정 파일(yaml) 경로")
+        if name == "bench":
+            bp.add_argument("--set", action="append", metavar="설정.키=값", help="이번 실행에만 바꿀 설정 (여러 번 가능)")
+            bp.set_defaults(func=cmd_bench)
+        else:
+            bp.add_argument("--full", action="store_true", help="모든 설정 항목 확인 (기본: 주요 항목만)")
+            bp.add_argument("--apply", action="store_true", help="찾은 추천 설정을 사용자 설정에 저장")
+            bp.add_argument("--out", help="보고서 폴더 (기본: 데이터 폴더/tuning/시각)")
+            bp.set_defaults(func=cmd_tune)
 
     s = sub.add_parser("scan", help="URL/파일/폴더 검사")
     s.add_argument("inputs", nargs="*", help="URL, HTML/이미지/텍스트 파일, 폴더, URL 목록(.txt/.csv)")

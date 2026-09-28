@@ -56,6 +56,23 @@ jobs:
           python -m nuriguard.cli score audit_ci/result.json test --base http://127.0.0.1:8765 | tee audit_ci/score.txt
           grep -q "오탐 0건, 미탐 0건" audit_ci/score.txt
 
+      - name: 벤치마크 사이트 8종 채점 (정답 모두 검출, 오탐 0)
+        run: |
+          mkdir -p audit_ci
+          python -m nuriguard.cli bench --no-llm --json > audit_ci/bench.json
+          python - <<'EOF'
+          import json
+          r = json.load(open("audit_ci/bench.json", encoding="utf-8"))
+          for s in r["sites"]:
+              print(f"{s['id']:<10} 검출 {s['tp']}/{s['answers']} 오탐 {s['fp']} {s['elapsed_sec']}초 {s['error']}")
+              for m in s["misses"]:
+                  print("   미탐", m["technique"], m["url"], m["location"])
+              for f in s["false_positives"]:
+                  print("   오탐", f["technique"], f["url"], f["location"])
+          t = r["total"]
+          assert t["tp"] == t["answers"] and t["fp"] == 0, t
+          EOF
+
       - name: 데모 데이터셋 검증 (OCR 포함)
         run: python -m nuriguard evaluate samples/demo_dataset --no-llm --out-dir eval_ci
 

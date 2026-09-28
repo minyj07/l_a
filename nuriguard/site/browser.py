@@ -54,6 +54,35 @@ SELECTORS_JS = """(ids) => {
 STABLE_JS = """() => document.getElementsByTagName('*').length + ':' + (document.body ? document.body.innerText.length : 0)"""
 _COUNT_JS = """() => document.getElementsByTagName('*').length"""
 
+# 로딩 중(load 이벤트 처리까지)에 예약된 짧은 setTimeout 을 기록 → 분석 전에 실행될 때까지 기다림
+# (불러온 뒤 조금 늦게 광고 문구를 끼워 넣는 스크립트 대비. 로딩이 끝난 뒤 새로 예약한 타이머는 기록하지 않음)
+TIMER_HOOK_JS = """(() => {
+  if (window.__ngT) return;
+  const st = window.setTimeout, ct = window.clearTimeout, pend = new Map();
+  let loaded = false;
+  window.__ngT = pend;
+  window.addEventListener('load', () => { st.call(window, () => { loaded = true; }, 0); });
+  window.setTimeout = function (fn, ms) {
+    const d = Number(ms) || 0;
+    const track = !loaded && typeof fn === 'function' && d >= 50 && d <= __MAX__;
+    let id = 0;
+    const run = track ? function () { pend.delete(id); return fn.apply(this, arguments); } : fn;
+    id = st.apply(window, [run].concat(Array.prototype.slice.call(arguments, 1)));
+    if (track) pend.set(id, performance.now() + d);
+    return id;
+  };
+  window.clearTimeout = function (id) { pend.delete(id); return ct.call(window, id); };
+})();"""
+
+PENDING_TIMERS_JS = """() => {
+  const p = window.__ngT;
+  if (!p || !p.size) return 0;
+  const now = performance.now();
+  let m = 0;
+  for (const due of p.values()) m = Math.max(m, due - now);
+  return m;
+}"""
+
 # 화면 아래쪽에 있어 지연 로딩(loading=lazy)되는 iframe·이미지를 바로 불러오게 함
 EAGER_JS = """() => {
   let n = 0;
@@ -86,7 +115,18 @@ _OPEN_PATCH_JS = r"""
     window.__ngOpened = [];
     window.open = function (u) { try { window.__ngOpened.push(String(u || '')); } catch (e) {} return null; };
     window.__ngOpenPatched = true;
-  }"""
+  }
+  // 스크립트가 여는 주소(location.href = …)는 기록만 하고 이동은 페이지 안에서 취소 (Navigation API).
+  // 네트워크 단계에서 막으면 오류 화면으로 바뀌어 뒤이은 클릭이 모두 헛돌기 때문.
+  if (!window.__ngNavHooked && window.navigation && navigation.addEventListener) {
+    window.__ngNavHooked = true;
+    navigation.addEventListener('navigate', (e) => {
+      if (!window.__ngBlockNav) return;
+      try { if (!e.formData && !e.hashChange) window.__ngOpened.push(String(e.destination.url || '')); } catch (x) {}
+      if (e.cancelable) e.preventDefault();
+    });
+  }
+  window.__ngBlockNav = true;"""
 
 DISCOVER_JS = r"""(opts) => {
   const bad = new RegExp(opts.bad, 'i');
@@ -168,6 +208,7 @@ HARVEST_START_JS = r"""() => {
 }"""
 
 HARVEST_END_JS = r"""() => {
+  window.__ngBlockNav = false;
   if (window.__ngObs) { window.__ngObs.disconnect(); window.__ngObs = null; }
   const links = Array.from(window.__ngNewLinks || []).slice(0, 3000);
   const codes = Array.from(window.__ngNewCodes || []).slice(0, 1000);
@@ -428,6 +469,12 @@ class BrowserSession:
             timezone_id="Asia/Seoul",
         )
         self.context.set_default_timeout(15000)
+        if self.config.get("audit.wait_timers", True):
+            max_ms = int(float(self.config.get("audit.timer_max_ms", 1500)))
+            try:
+                await self.context.add_init_script(TIMER_HOOK_JS.replace("__MAX__", str(max(50, max_ms))))
+            except Exception as exc:  # pragma: no cover
+                log.debug("타이머 기록 스크립트 등록 실패: %s", exc)
         log.info("브라우저: %s %s", self.label, self.version)
 
     @staticmethod
@@ -507,9 +554,19 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
     except Exception:
         pass
     # 네트워크(문서·스크립트·XHR)가 idle_ms 동안 조용해질 때까지 (AJAX 로 불러오는 댓글 등)
-    tracker = getattr(page, "_ng_net", None)
     quiet = max(0.05, idle_ms / 1000)
     deadline = t0 + max_wait_ms / 1000
+    await _net_quiet(page, quiet, deadline)
+    # 로딩 중에 예약된 짧은 타이머가 남았으면 실행될 때까지 (늦게 끼워 넣는 문구)
+    wait = await _pending_timers(page)
+    if wait > 0 and time.monotonic() + wait / 1000 < deadline:
+        await asyncio.sleep(wait / 1000 + 0.05)
+        await _net_quiet(page, quiet, deadline)
+    await _dom_settle(page, deadline)
+
+
+async def _net_quiet(page: Any, quiet: float, deadline: float) -> None:
+    tracker = getattr(page, "_ng_net", None)
     if tracker is not None:
         while time.monotonic() < deadline:
             if not tracker.busy() and tracker.quiet_for() >= quiet:
@@ -522,7 +579,17 @@ async def settle(page: Any, idle_ms: int, max_wait_ms: int) -> None:
                 await page.wait_for_load_state("networkidle", timeout=int(min(remaining, quiet + 1.5) * 1000))
             except Exception:
                 pass
-    await _dom_settle(page, deadline)
+
+
+async def _pending_timers(page: Any) -> float:
+    """모든 프레임에서 로딩 중 예약된 타이머가 실행될 때까지 남은 시간(ms)."""
+    wait = 0.0
+    for fr in page.frames:
+        try:
+            wait = max(wait, float(await fr.evaluate(PENDING_TIMERS_JS) or 0))
+        except Exception:
+            continue
+    return wait
 
 
 async def _dom_settle(page: Any, deadline: float) -> None:
@@ -760,7 +827,8 @@ def _guard(found: list[str], state: dict[str, bool]) -> Any:
             if request.is_navigation_request():
                 if request.method == "GET":
                     found.append(request.url)
-                await route.abort()
+                # 204 응답이면 브라우저가 지금 페이지에 그대로 머묾 (abort 는 오류 화면으로 바뀜)
+                await route.fulfill(status=204, body="")
             elif request.method != "GET" and not (state.get("post_xhr") and request.resource_type in ("xhr", "fetch")):
                 await route.abort()  # 추천·신고 같은 상태 변경 요청 차단
             else:

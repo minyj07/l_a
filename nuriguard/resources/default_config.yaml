@@ -146,9 +146,10 @@ audit:
   headless: true
   viewport: [1920, 1080]
   user_agent: ""
-  # 동시에 여는 탭 수 (0 = 자동: CPU 코어 수의 2배, 최소 4, 최대 max_tabs)
+  # 동시에 여는 탭 수 (0 = 자동: CPU 코어 수의 3배, 최소 4, 최대 max_tabs)
+  # 추천 설정 찾기 결과(4코어): 8탭 → 12탭이 16% 빠르고 검출·오탐은 같음
   concurrency: 0
-  max_tabs: 8
+  max_tabs: 12
   static_workers: 8
   # 탐색 범위: host(같은 호스트) | domain(같은 등록 도메인) | prefix(진입 경로 하위)
   scope: host
@@ -161,12 +162,17 @@ audit:
   # 로딩 뒤 네트워크(문서·스크립트·XHR)가 이 시간 동안 조용하면 분석 시작 (AJAX 댓글 대기)
   idle_ms: 200
   settle_max_sec: 4
+  # 로딩 중에 예약된 짧은 타이머(setTimeout, 이 시간 이하)가 실행될 때까지 기다린 뒤 분석 (늦게 끼워 넣는 문구 대비)
+  wait_timers: true
+  timer_max_ms: 1500
   extract_timeout_sec: 20
   max_frames: 40
   max_frame_depth: 5
   max_elements_per_frame: 8000
   # 같은 페이지를 목록 상태 쿼리(page=, searchWrd= 등)·index 파일만 다른 주소로 다시 열었고 내용도 같으면 처음 주소로만 기록
   dedupe_same_content: true
+  # 달력의 '이전 달·다음 달'처럼 날짜 값만 바뀌며 끝없이 이어지는 주소는 연속 이 횟수까지만 따라감 (0 = 제한 없음)
+  max_date_hops: 12
   # javascript:fn_view('1024') 처럼 스크립트로만 이동하는 링크, 주소 없이 AJAX 로 넘기는 페이지 번호를 눌러
   # 이동 주소와 새로 생긴 링크를 찾음 (실제 이동·상태 변경 요청은 차단)
   click_discovery: true
@@ -199,6 +205,8 @@ audit:
   # 탐지 완료(result.json 작성) 뒤 느린 추가 유형(이미지 OCR 등) 분석
   run_deferred: true
   deferred_budget_sec: 300
+  # 점검 이력(데이터 폴더 audits) 저장 - 결과 관리 화면·이전 점검 비교용
+  save_history: true
 
 # 모드 프리셋: GUI/CLI 에서 모드를 고르면 아래 값이 적용됩니다.
 presets:
