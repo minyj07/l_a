@@ -87,9 +87,16 @@ jobs:
           python packaging\download_models.py @dl
 
       - name: 단위 테스트 (Windows)
+        shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q -rs
+        run: |
+          # 동봉용 sLLM 모델(1GB)이 받아져 있어도 테스트는 PR 빌드와 같은 조건(OCR 모델만)으로 실행
+          New-Item -ItemType Directory -Force test_models | Out-Null
+          Copy-Item -Recurse -Force models\ocr test_models\ocr
+          $env:NURIGUARD_MODELS_DIR = "$PWD\test_models"
+          python -m pytest -q -rs
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: PyInstaller 빌드
         run: python -m PyInstaller packaging\nuriguard.spec --noconfirm --clean
@@ -111,6 +118,16 @@ jobs:
           $out = & $exe diagnose --bench --model tiny_test.gguf | Out-String
           Write-Host $out
           if ($out -notmatch '"llm_ok": true') { Write-Error "설치본에서 sLLM 실행 실패"; exit 1 }
+
+      - name: 설치본 동작 확인 (동봉 sLLM 모델)
+        if: env.INCLUDE_LLM == 'true'
+        shell: pwsh
+        run: |
+          # 설치본에 넣은 실제 GGUF 모델을 설치본이 찾아 불러오고 추론까지 하는지 확인
+          Get-ChildItem dist\NuriGuard\models\llm | Format-Table Name, Length
+          $out = & dist\NuriGuard\nuriguard-cli.exe diagnose --bench | Out-String
+          Write-Host $out
+          if ($out -notmatch '"llm_ok": true') { Write-Error "동봉 sLLM 모델 실행 실패"; exit 1 }
 
       - name: 설치본 동작 확인 (사이트 점검 → result.json → 채점, Edge / 내장 Chromium / 정적 분석)
         shell: pwsh
@@ -168,7 +185,9 @@ jobs:
           Compress-Archive -Path dist\NuriGuard -DestinationPath "installer_output\NuriGuard-portable-$ver$suffix.zip" -Force
           Get-ChildItem installer_output | Format-Table Name, Length
 
+      # 태그 빌드(sLLM 포함, 약 2.7GB)는 릴리스에만 첨부 (비공개 저장소의 Actions 저장 용량 초과 방지)
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           name: NuriGuard-windows
           path: installer_output/*
