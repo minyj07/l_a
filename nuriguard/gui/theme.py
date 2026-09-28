@@ -223,7 +223,7 @@ QPushButton {{
 QPushButton:hover {{ background: {C.SUBTLE}; border-color: #B8C0CA; }}
 QPushButton:pressed {{ background: {C.HOVER}; }}
 QPushButton:disabled {{ color: {C.TEXT_4}; background: {C.SUBTLE}; border-color: {C.BORDER}; }}
-QPushButton::menu-indicator {{ image: url({chev}); subcontrol-position: right center; subcontrol-origin: padding; right: 8px; width: 14px; }}
+QPushButton::menu-indicator {{ image: url("{chev}"); subcontrol-position: right center; subcontrol-origin: padding; right: 8px; width: 14px; }}
 QPushButton[hasMenu="true"] {{ padding-right: 28px; }}
 QPushButton[variant="primary"] {{ background: {C.PRIMARY}; color: #FFFFFF; border: 1px solid {C.PRIMARY}; font-weight: 600; }}
 QPushButton[variant="primary"]:hover {{ background: {C.PRIMARY_HOVER}; border-color: {C.PRIMARY_HOVER}; }}
@@ -256,8 +256,8 @@ QLineEdit#urlInput {{ min-height: 44px; font-size: 15px; padding: 0 12px; border
 QComboBox[size="lg"] {{ min-height: 44px; border-radius: 10px; }}
 QComboBox {{ padding-right: 30px; }}
 QComboBox::drop-down {{ border: none; width: 28px; subcontrol-origin: padding; subcontrol-position: center right; }}
-QComboBox::down-arrow {{ image: url({chev}); width: 16px; height: 16px; }}
-QComboBox::down-arrow:disabled {{ image: url({chev_dis}); }}
+QComboBox::down-arrow {{ image: url("{chev}"); width: 16px; height: 16px; }}
+QComboBox::down-arrow:disabled {{ image: url("{chev_dis}"); }}
 QComboBox QAbstractItemView {{
     background: {C.SURFACE}; border: 1px solid {C.BORDER}; border-radius: 8px; padding: 4px; outline: none;
     selection-background-color: {C.PRIMARY_SOFT}; selection-color: {C.TEXT};
@@ -271,13 +271,13 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {{
 }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: {C.HOVER}; }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({up}); width: 12px; height: 12px; }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({down}); width: 12px; height: 12px; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url("{up}"); width: 12px; height: 12px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url("{down}"); width: 12px; height: 12px; }}
 
 QCheckBox {{ spacing: 8px; font-size: 13px; color: {C.TEXT_2}; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid {C.BORDER_STRONG}; background: {C.SURFACE}; }}
 QCheckBox::indicator:hover {{ border-color: {C.PRIMARY}; }}
-QCheckBox::indicator:checked {{ background: {C.PRIMARY}; border-color: {C.PRIMARY}; image: url({check}); }}
+QCheckBox::indicator:checked {{ background: {C.PRIMARY}; border-color: {C.PRIMARY}; image: url("{check}"); }}
 QCheckBox::indicator:disabled {{ background: {C.SUBTLE}; border-color: {C.BORDER}; }}
 
 /* 묶음(그룹 상자) → 카드 */
