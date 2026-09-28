@@ -139,6 +139,8 @@ class PageSnapshot:
     engine: str = "browser"
     content_hash: str = ""
     discovered: list[str] = field(default_factory=list)   # 스크립트 링크를 눌러 찾은 이동 주소
+    challenge: str = ""            # 보안 확인 화면을 통과하지 못함: challenge(확인 화면) / blocked(접속 차단)
+    challenge_passed: str = ""     # 보안 확인 화면을 통과함: auto(브라우저가 스스로) / user(사용자가 창에서 직접)
 
     @property
     def main(self) -> FrameSnapshot | None:

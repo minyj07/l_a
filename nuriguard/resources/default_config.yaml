@@ -143,9 +143,19 @@ audit:
   browser_channel: auto
   # 브라우저 실행 파일 직접 지정 (비워두면 자동)
   browser_path: ""
+  # 브라우저 창 숨기기 (false = 처음부터 창을 보이며 점검)
   headless: true
   viewport: [1920, 1080]
   user_agent: ""
+  # 보안 확인 화면(Cloudflare '잠시만 기다리십시오…' 등)은 우회하지 않습니다.
+  # 브라우저가 스스로 확인을 마치기를 이 시간(초)까지 기다리고,
+  challenge_wait_sec: 8
+  # 넘어가지 않으면 창이 보이는 브라우저를 띄워 사용자가 직접 확인을 마치도록 기다린 뒤 같은 창에서 이어서 점검
+  # (끄면 확인이 필요한 페이지는 '점검하지 못함'으로 기록)
+  challenge_manual: true
+  challenge_manual_sec: 300
+  # 창을 띄운 뒤 동시에 여는 탭 수 (0 = 줄이지 않음) - 창에 탭이 너무 많이 열리지 않게, 사이트에 부담을 덜 주게
+  challenge_tabs: 4
   # 동시에 여는 탭 수 (0 = 자동: CPU 코어 수의 3배, 최소 4, 최대 max_tabs)
   # 추천 설정 찾기 결과(4코어): 8탭 → 12탭이 16% 빠르고 검출·오탐은 같음
   concurrency: 0

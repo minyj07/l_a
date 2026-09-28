@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 import lxml.html
 from lxml import etree
 
+from . import challenge
 from .css import StyleSheets, cascade, compile_selector, contrast, font_size_px, length_px, over, parse_color
 from .model import ElementRec, FrameSnapshot, HideInfo, PageSnapshot
 from .urls import strip_fragment
@@ -35,6 +36,9 @@ SUSP_RE = re.compile(
     "︀-️﻿＀-￯­\U0001d400-\U0001d7ff\U0001f100-\U0001f1ff]|[a-z][0-9]+[a-z]", re.I)
 _WS = re.compile(r"[ \t\n\r\f]+")
 _STABLE_BAD_ID = re.compile(r"[:\s]|^[0-9a-f]{8}-[0-9a-f]{4}-|^(ember|yui_|ext-gen|react-|radix-|headlessui-)|[0-9a-f]{12,}", re.I)
+
+
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
 def clean(s: str) -> str:
@@ -593,6 +597,8 @@ class StaticEngine:
         self.max_workers = int(config.get("audit.static_workers", 8))
         self._css_cache: dict[str, str | None] = {}
         self._docs: dict[int, dict[int, _Doc]] = {}
+        self.challenge_stats: dict[str, Any] = {"pages": 0, "auto": 0, "user": 0, "failed": 0, "blocked": 0,
+                                                "user_wait_sec": 0.0, "window": False}
 
     async def start(self) -> None:
         return None
@@ -616,6 +622,14 @@ class StaticEngine:
         snap = PageSnapshot(url=strip_fragment(url), requested_url=url, depth=depth, referrer=referrer, engine="static")
         res = self.fetcher.get(url, timeout=float(self.config.get("audit.nav_timeout_sec", 15)))
         snap.status = res.status
+        m = _TITLE_RE.search((res.text or "")[:200_000])
+        kind = "" if res.error else challenge.detect(res.status, res.headers, m.group(1) if m else "", res.text or "")
+        if kind:
+            # 정적 분석은 스크립트를 실행하지 않아 확인 화면을 넘길 수 없음 (브라우저 엔진은 사용자가 창에서 직접 통과)
+            snap.challenge = kind
+            snap.error = challenge.MESSAGES[kind] + (" (정적 분석 엔진은 확인 화면을 넘길 수 없음 — 브라우저로 점검하세요)"
+                                                     if kind == challenge.CHALLENGE else "")
+            return snap
         if res.error or (res.status and res.status >= 400):
             snap.error = res.error or f"HTTP {res.status}"
             return snap
@@ -669,7 +683,11 @@ class StaticEngine:
         return snap
 
     async def visit(self, handle: Any, url: str, depth: int, referrer: str) -> PageSnapshot:
-        return await asyncio.to_thread(self._visit_sync, url, depth, referrer)
+        snap = await asyncio.to_thread(self._visit_sync, url, depth, referrer)
+        if snap.challenge:
+            self.challenge_stats["pages"] += 1
+            self.challenge_stats["blocked" if snap.challenge == challenge.BLOCKED else "failed"] += 1
+        return snap
 
     async def resolve(self, snap: PageSnapshot, frame_index: int, ids: list[int]) -> dict[int, str]:
         frame = snap.frame(frame_index)

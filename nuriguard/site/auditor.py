@@ -61,6 +61,8 @@ class AuditCallbacks:
     on_finding: Callable[[SiteFinding], None] | None = None
     on_progress: Callable[[int, int, float], None] | None = None   # (방문, 대기, 경과초)
     on_phase: Callable[[str, dict], None] | None = None              # crawl/verify/done/extras/extras_done
+    # 보안 확인(Cloudflare 등): challenge_opening(창 여는 중) / challenge(창에서 확인 기다림) / challenge_done(결과)
+    on_challenge: Callable[[str, dict], None] | None = None
 
 
 @dataclass
@@ -161,8 +163,11 @@ def normalize_entry(url: str) -> str:
 class SiteAuditor:
     def __init__(self, config: Any, registry: PluginRegistry | None = None, services: Services | None = None,
                  callbacks: AuditCallbacks | None = None, cancel_event: threading.Event | None = None,
-                 only: set[str] | None = None, exclude: set[str] | None = None) -> None:
+                 only: set[str] | None = None, exclude: set[str] | None = None,
+                 challenge_skip: threading.Event | None = None) -> None:
         self.config = config
+        # 사용자가 보안 확인을 건너뛸 때 설정 (화면의 [건너뛰기])
+        self.challenge_skip = challenge_skip or threading.Event()
         self.registry = registry or PluginRegistry(config).discover()
         self.services = services or Services(config)
         self._own_services = services is None
@@ -362,6 +367,10 @@ class SiteAuditor:
         result.cancelled = self.cancel_event.is_set()
         result.timed_out = crawl.timed_out
         result.stats.update(crawl.stats)
+        ch = crawl.stats.get("challenge") or {}
+        missed = int(ch.get("failed", 0)) + int(ch.get("blocked", 0))
+        if missed:
+            result.notes.append(f"보안 확인(Cloudflare 등)을 통과하지 못해 {missed}쪽을 점검하지 못했습니다")
 
         # 애매한 후보 재확인
         self._phase("verify", {"candidates": sum(1 for f in raw if f.detail.get("gray"))})
@@ -617,6 +626,10 @@ class _Crawl:
 
         eng = await open_engine(self.config, engine, self.a._status)
         self.engine_label = eng.label
+        if hasattr(eng, "notify"):
+            eng.notify = self._challenge_event
+            eng.skip_event = self.a.challenge_skip
+            eng.cancel_event = self.a.cancel_event
         self.a._phase("crawl", {"engine": eng.label})
         queue: asyncio.Queue = asyncio.Queue()
         self.seen.add(compare_key(self.entry))
@@ -632,6 +645,10 @@ class _Crawl:
             handle = await eng.open_worker()
             try:
                 while True:
+                    # 보안 확인 때문에 창을 띄운 뒤에는 탭 수를 줄임 (남은 탭이 대기열을 이어서 처리)
+                    limit = int(getattr(eng, "worker_limit", 0) or 0)
+                    if limit and k >= limit:
+                        return
                     try:
                         item = queue.get_nowait()
                     except asyncio.QueueEmpty:
@@ -664,6 +681,34 @@ class _Crawl:
             await eng.close()
         self.stats.update({"visited": self.visited, "workers": n_workers, "engine": eng.label,
                            "crawl_sec": round(time.monotonic() - t_start, 2), "queued_left": queue.qsize()})
+        ch = getattr(eng, "challenge_stats", None)
+        if ch and ch.get("pages"):
+            self.stats["challenge"] = dict(ch)
+
+    def _challenge_event(self, kind: str, info: dict[str, Any]) -> None:
+        """보안 확인 진행 안내. 사용자를 기다린 시간은 전체 시간 예산에서 빼 줌."""
+        url = info.get("url", "")
+        if kind == "challenge_opening":
+            self.a._status(f"보안 확인 화면이 나와 브라우저 창을 여는 중… {url}")
+        elif kind == "challenge":
+            self.a._status(f"보안 확인 필요: 새로 열린 브라우저 창에서 확인을 마치면 이어서 점검합니다 "
+                           f"(최대 {info.get('timeout', 0):.0f}초) · {url}")
+        elif kind == "challenge_done":
+            waited = float(info.get("waited", 0.0) or 0.0)
+            if self.deadline is not None and waited > 0:
+                self.deadline += waited
+            if info.get("passed"):
+                self.a._status(f"보안 확인 통과 ({waited:.0f}초) · 창이 보이는 브라우저로 이어서 점검합니다")
+            else:
+                self.a._status(f"보안 확인을 통과하지 못함 ({info.get('reason', '')}) · 확인이 필요한 페이지는 점검하지 못함으로 기록합니다")
+        elif kind == "challenge_repeat":
+            self.a._status("보안 확인을 마쳤는데도 사이트가 계속 확인을 요구합니다 · 더 묻지 않고 해당 페이지는 점검하지 못함으로 기록합니다 "
+                           "(누리집 운영 기관에 점검 PC 접속 허용을 요청하세요)")
+        if self.a.cb.on_challenge:
+            try:
+                self.a.cb.on_challenge(kind, info)
+            except Exception:
+                log.debug("보안 확인 콜백 실패", exc_info=True)
 
     async def _visit(self, eng: Any, handle: Any, queue: asyncio.Queue, url: str, depth: int, referrer: str) -> None:
         self.visited += 1
@@ -833,8 +878,9 @@ def _preview(f: ElementFinding, title: str) -> SiteFinding:
 
 def run_audit(config: Any, entry_url: str, out_dir: Path | None = None, callbacks: AuditCallbacks | None = None,
               cancel_event: threading.Event | None = None, registry: PluginRegistry | None = None,
-              services: Services | None = None) -> AuditResult:
-    auditor = SiteAuditor(config, registry=registry, services=services, callbacks=callbacks, cancel_event=cancel_event)
+              services: Services | None = None, challenge_skip: threading.Event | None = None) -> AuditResult:
+    auditor = SiteAuditor(config, registry=registry, services=services, callbacks=callbacks, cancel_event=cancel_event,
+                          challenge_skip=challenge_skip)
     try:
         return auditor.run(entry_url, out_dir)
     finally:
