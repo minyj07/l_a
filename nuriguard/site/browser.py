@@ -129,6 +129,40 @@ _OPEN_PATCH_JS = r"""
   }
   window.__ngBlockNav = true;"""
 
+# 페이지 스크립트가 보내는 AJAX(fetch·XHR)와 응답 본문 읽기를 페이지 안에서 셈.
+# 탭이 많아 요청 이벤트가 늦게 처리되거나 응답이 느려도(느린 PC·서버) 끝날 때까지 기다릴 수 있게 함.
+_NET_PATCH_JS = r"""
+  if (!window.__ngNetPatched) {
+    window.__ngNetPatched = true;
+    window.__ngInflight = 0;
+    window.__ngNetLast = performance.now();
+    const inc = () => { window.__ngInflight++; window.__ngNetLast = performance.now(); };
+    const dec = () => { window.__ngInflight = Math.max(0, window.__ngInflight - 1); window.__ngNetLast = performance.now(); };
+    const track = (p) => { Promise.resolve(p).then(dec, dec); return p; };
+    if (typeof window.fetch === 'function') {
+      const f = window.fetch;
+      window.fetch = function () { inc(); try { return track(f.apply(window, arguments)); } catch (e) { dec(); throw e; } };
+    }
+    if (window.Response) {
+      for (const m of ['json', 'text', 'blob', 'arrayBuffer', 'formData']) {
+        const o = Response.prototype[m];
+        if (typeof o !== 'function') continue;
+        Response.prototype[m] = function () { inc(); try { return track(o.apply(this, arguments)); } catch (e) { dec(); throw e; } };
+      }
+    }
+    if (window.XMLHttpRequest) {
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function () {
+        inc();
+        let done = false;
+        const d = () => { if (!done) { done = true; dec(); } };
+        try { this.addEventListener('loadend', d); return send.apply(this, arguments); } catch (e) { d(); throw e; }
+      };
+    }
+  }"""
+
+NET_STATE_JS = """() => ({n: window.__ngInflight || 0, q: window.__ngNetLast ? performance.now() - window.__ngNetLast : 1e9})"""
+
 DISCOVER_JS = r"""(opts) => {
   const bad = new RegExp(opts.bad, 'i');
   const more = new RegExp(opts.more, 'i');
@@ -178,7 +212,7 @@ DISCOVER_JS = r"""(opts) => {
 
 CLICK_JS = r"""(k) => {
   const el = (window.__ngClick || [])[k];
-  if (!el) return false;""" + _OPEN_PATCH_JS + r"""
+  if (!el) return false;""" + _OPEN_PATCH_JS + _NET_PATCH_JS + r"""
   try { el.click(); } catch (e) { return false; }
   return true;
 }"""
@@ -258,7 +292,7 @@ MORE_CLICK_JS = r"""(k) => {
   const el = (window.__ngMore || [])[k];
   if (!el || !el.isConnected) return false;
   window.__ngMoreDone.add(el);
-  window.__ngMoreLast = el;""" + _OPEN_PATCH_JS + r"""
+  window.__ngMoreLast = el;""" + _OPEN_PATCH_JS + _NET_PATCH_JS + r"""
   try { el.click(); } catch (e) { return false; }
   return true;
 }"""
@@ -638,23 +672,40 @@ async def _dom_settle(page: Any, deadline: float) -> None:
         await asyncio.sleep(0.08)
 
 
-async def _after_click(page: Any, idle_ms: int, max_ms: int, min_ms: int) -> None:
-    """클릭 뒤 기다리기: 최소 min_ms 동안 기다린 뒤, 진행 중인 요청이 끝나고 idle_ms 동안 조용해질 때까지.
+async def _net_state(page: Any) -> dict[str, float]:
+    """페이지 안에서 센 AJAX: {n: 진행 중인 요청·본문 읽기 수, q: 마지막 요청 시작·끝 뒤 지난 ms}."""
+    try:
+        st = await page.evaluate(NET_STATE_JS)
+        return {"n": float(st.get("n") or 0), "q": float(st.get("q") if st.get("q") is not None else 1e9)}
+    except Exception:  # 이동 중·닫힘
+        return {"n": 0.0, "q": 1e9}
+
+
+async def _after_click(page: Any, idle_ms: int, max_ms: int, min_ms: int, inflight_max_ms: int = 0) -> None:
+    """클릭 뒤 기다리기: 최소 min_ms 동안 기다린 뒤, 진행 중인 요청이 끝나고 idle_ms 동안 조용해질 때까지 (최대 max_ms).
 
     로딩 표시 뒤 늦게 요청하는 사이트나 요청 이벤트가 늦게 도착하는 느린 PC 에서도
     AJAX 응답(댓글·목록)을 놓치지 않도록 요청이 시작될 시간을 먼저 줍니다.
+    페이지 안에서 센 AJAX(fetch·XHR·응답 본문 읽기, ``_NET_PATCH_JS``)가 아직 끝나지 않았으면 끝날 때까지 기다립니다
+    (inflight_max_ms 까지 늘려 기다림). 탭이 많아 요청 이벤트가 늦게 처리되거나 응답이 느려도 놓치지 않기 위함.
     """
     tracker = getattr(page, "_ng_net", None)
     t0 = time.monotonic()
     deadline = t0 + max_ms / 1000
+    hard = t0 + max(max_ms, inflight_max_ms) / 1000
     quiet = max(0.05, idle_ms / 1000)
-    while time.monotonic() < deadline:
+    while time.monotonic() < hard:
         await asyncio.sleep(0.05)
         if time.monotonic() - t0 < min_ms / 1000:
             continue
+        st = await _net_state(page)
+        if st["n"] > 0 or st["q"] < idle_ms:
+            continue  # 페이지 스크립트의 AJAX 가 진행 중이거나 막 끝나 화면에 붙는 중
+        if time.monotonic() >= deadline:
+            break
         if tracker is None or (not tracker.busy() and tracker.quiet_for() >= quiet):
             break
-    await _dom_settle(page, deadline)
+    await _dom_settle(page, hard)
 
 
 async def _goto(page: Any, url: str, timeout_ms: int) -> tuple[Any, str, bool]:
@@ -1060,7 +1111,7 @@ async def expand_more(page: Any, config: Any) -> dict[str, Any] | None:
             before = await page.evaluate(_COUNT_JS)
             await page.evaluate(MORE_CLICK_JS, cands[0]["k"])
             clicks += 1
-            await _after_click(page, idle, 4000, 700)
+            await _after_click(page, idle, 4000, 700, inflight_max_ms=10000)
             if await page.evaluate(_COUNT_JS) > before:
                 # 요소가 늘었으면(댓글·목록이 붙음) 같은 버튼을 다시 눌러 다음 쪽도 불러옴
                 stale = 0

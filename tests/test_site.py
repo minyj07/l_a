@@ -435,3 +435,49 @@ def test_load_more_comments_keep_locations_unique(tmp_path):
         assert rep.tp == 2 and rep.fp == 0, (got, rep.misses, rep.false_positives)
     finally:
         srv.shutdown()
+
+
+@pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
+def test_load_more_waits_for_slow_ajax(tmp_path):
+    """'댓글 더보기' 응답이 느려도(3초) 붙은 댓글까지 분석 — 요청 이벤트로만 기다리면 2.5초 넘는 요청을 놓쳤음."""
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from nuriguard.site.auditor import run_audit
+
+    ad = "먹튀검증 안전놀이터 상담 텔레그램 @promo_777"  # 모집요강 예시 문구
+    page = ('<!doctype html><html lang="ko"><head><title>게시글</title></head><body><h1>공지</h1><p>공지 내용입니다.</p>'
+            '<ul id="cl" class="cmt-list"><li class="k1">좋은 정보 감사합니다</li></ul>'
+            '<button type="button" id="more">댓글 더보기</button><script>'
+            "document.getElementById('more').addEventListener('click', function () {"
+            " fetch('/api/comments?page=2').then(function (r) { return r.json(); }).then(function (d) {"
+            " d.forEach(function (c) { var li = document.createElement('li'); li.className = c[0]; li.setAttribute('style', c[2]);"
+            " li.textContent = c[1]; document.getElementById('cl').appendChild(li); });"
+            " document.getElementById('more').style.display = 'none'; }); });</script></body></html>")
+
+    class Slow(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/api/"):
+                time.sleep(3.0)
+                body, ctype = json.dumps([["k2", "잘 봤습니다", ""], ["k3", ad, "opacity:0"]], ensure_ascii=False), "application/json"
+            else:
+                body, ctype = page, "text/html; charset=utf-8"
+            data = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cfg = _cfg(tmp_path, engine="browser", save_history=False)
+        res = run_audit(cfg, f"http://127.0.0.1:{srv.server_address[1]}/", out_dir=tmp_path)
+        got = {(f.technique, f.location) for f in res.findings}
+        assert ("TRANSPARENT", "ul#cl > li.k3") in got, got
+    finally:
+        srv.shutdown()
