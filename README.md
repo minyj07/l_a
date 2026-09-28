@@ -114,7 +114,8 @@ result.json / result_extra.json 작성 ─ [탐지 완료] (meta.elapsed_sec)
 
 | 방법 | 설명 |
 |---|---|
-| 동시 탐색 | 브라우저 탭 4~8개(CPU 코어 수의 2배)로 페이지를 동시에 열고 분석. 330쪽 사이트 약 19초(4코어) |
+| 동시 탐색 | 브라우저 탭 4~12개(CPU 코어 수의 3배)로 페이지를 동시에 열고 분석 (추천 설정 찾기 결과: 4코어에서 8탭 → 12탭이 16% 빠름) |
+| 함정 피하기 | 달력의 '다음 달'처럼 날짜만 바뀌며 끝없이 이어지는 링크는 연속 12번까지만 (게시글 300개 + 달력 사이트: 435쪽 → 361쪽) |
 | 필요한 것만 계산 | 요소 추출기는 텍스트 요소의 스타일만 계산하고, 선택자는 검출된 요소만 추가 계산 |
 | 가벼운 판정 | 불법광고 문구 판정은 키워드 엔진(수 ms). sLLM 은 **애매한 후보만** 탐색이 끝난 뒤 일괄로, 모델 로드는 탐색과 동시에 |
 | 느린 작업 분리 | 이미지 OCR 은 result.json 작성(탐지 완료) **뒤** 실행 → 검출 시간에 포함되지 않음 |
@@ -143,6 +144,26 @@ nuriguard-cli testsite --port 8765                                # 내장 테�
 ```
 
 정답 파일: `{"items": [{"url": "...", "location": "...", "technique": "JAMO"}]}`, result.json 형식, 또는 CSV(`url,location,technique`).
+
+### 벤치마크 사이트 8종과 추천 설정 찾기
+
+![검증 - 추천 설정 찾기 화면](docs/images/validate.png)
+
+**검증 → 사이트 점검 · 추천 설정** 화면(또는 `nuriguard-cli bench` / `tune`)에서 형태가 서로 다른 벤치마크 사이트 8종
+(정답 111건: 기관 누리집, `javascript:` 링크만 있는 전자정부 게시판, iframe 위젯, CSS 은닉 변형 30여 가지, 문자 변형,
+AJAX 댓글 커뮤니티, 게시글 300개 + 달력 함정의 대형 사이트, **광고 없는 정상 사이트**)를 실제로 점검해 채점하고,
+판정 기준·대기 시간·동시 탭 수를 하나씩 바꿔 보며 **검출·정확도가 가장 높고 (같으면) 더 빠른 추천 설정**을 찾습니다.
+설정마다 "같은 결과가 나온 값의 범위"도 보여 주므로 기본값이 얼마나 여유 있는지 알 수 있습니다.
+벤치마크로 찾은 문제(스크립트 링크 클릭 뒤 오류 화면, 늦게 끼워 넣는 문구, 높이 0 상자 중복 기록, 도박 예방 안내 오탐,
+달력 함정)는 이번 버전에서 고쳤고, 현재 기본 설정은 8종 모두 **정답 111건 검출·오탐 0건**입니다
+(CI 에서 매번 확인).
+
+```bash
+nuriguard-cli bench                    # 현재 설정으로 8종 채점 (추정 점수, 사이트별 검출·오탐·시간)
+nuriguard-cli bench --set audit.idle_ms=400 --sites egov,community   # 설정을 바꿔 일부 사이트만
+nuriguard-cli tune --full --apply      # 추천 설정 찾기 (모든 항목) → 이 PC 설정에 저장
+nuriguard-cli benchsite                # 사이트 직접 열어 보기 (http://127.0.0.1:8766/)
+```
 내장 테스트 사이트([`nuriguard/resources/test_site`](nuriguard/resources/test_site))는 모집요강 예시 문구로 만든 21건과 추가 사례 11건(띄어 쓴 자모·text-fill-color·먼 위치·지연 로딩 iframe·스크립트 전용 링크·'댓글 더보기'·'더보기'/AJAX 페이지 번호로만 갈 수 있는 글 등)
 (게시판 표·AJAX 댓글·중첩 iframe·tbody 없는 표·sr-only·text-indent·same-color·visibility 등)과
 정상 숨김 텍스트(본문 바로가기, 닫힌 메뉴, 불법도박 예방 안내 등)로 구성되어 있습니다.
@@ -180,6 +201,9 @@ nuriguard-cli audit <진입URL> [--out 폴더] [--mode fast|balanced|thorough] [
                     [--answers 정답파일 --base 주소] [--json]
 nuriguard-cli score <result.json> <정답파일|test> [--base 주소] [--resolver browser|static|string]
 nuriguard-cli testsite [--port 8765]
+nuriguard-cli benchsite [--port 8766] [--export 폴더]          # 벤치마크 사이트 8종
+nuriguard-cli bench [--sites …] [--set 설정=값 …] [--json]      # 벤치마크 채점
+nuriguard-cli tune [--full] [--sites …] [--apply] [--json]      # 추천 설정 찾기
 nuriguard-cli plugins list | validate [ID…] | add 파일.py | remove ID | enable ID | disable ID
 nuriguard-cli diagnose --bench
 ```
