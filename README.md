@@ -75,7 +75,7 @@ python -m pytest -q                                   # 테스트
 진입 URL
   │  [탐지 시작] ─ 시작 시각 기록, 요소 탐지기 준비, (있으면) sLLM 로드를 백그라운드로 시작
   ▼
-탐색 엔진 (브라우저 탭 N개 동시)                       브라우저를 못 쓰면 → 정적 분석 엔진(lxml + CSS 계산)
+탐색 엔진 (브라우저 탭 N개 동시)                       브라우저를 못 쓰면 → 정적 분석 엔진(lxml + CSS 계산, CSS 변수·옛 표현 속성 포함)
   │  페이지 열기 → 로딩·네트워크 안정 대기(AJAX 댓글) → 모든 프레임(iframe 중첩)에서 요소 추출기 실행
   │   · 텍스트 요소별 원문, 계산 스타일로 판정한 은닉 정보 [기법, 사유, 기법이 적용된 요소]
   │   · 고유 CSS 선택자, 링크·이미지·주석·CSS content·속성값·스크립트
@@ -100,10 +100,10 @@ result.json / result_extra.json 작성 ─ [탐지 완료] (meta.elapsed_sec)
 
 | 코드 | 이름 | 판정 (브라우저 계산 스타일 기준) |
 |---|---|---|
-| `HOMOGLYPH` | 닮은꼴 글자 위장 | 키릴·그리스·전각·수학 영숫자·원문자 등 닮은 문자, 모음 대신 쓴 영문(ㅋr), 숫자 섞은 영단어(c4sino) → 정규화하면 불법광고 문구 |
+| `HOMOGLYPH` | 닮은꼴 글자 위장 | 키릴·그리스·전각·수학 영숫자·원문자 등 닮은 문자, 모음 대신 쓴 영문(ㅋr), 숫자 섞은 영단어(c4sino), 악센트 붙은 라틴 문자(mégà), 원 안의 한글(㉸지노), 라틴 문자 닮은 체로키·리수 문자 → 정규화하면 불법광고 문구 |
 | `JAMO` | 자모 분해 | 음절을 자모로 쪼갠 문구(호환·조합형·반각 자모) → 조합하면 불법광고 문구. 자음만의 ㅋㅋ·ㅎㅎ 제외. 초성 줄임말(ㅋㅈㄴ=카지노)은 자모 분해가 아니므로 광고 판정에만 사용 |
-| `TRANSPARENT` | 투명 텍스트 | 배경색과 같은 글자색(명암 대비 ≤ 1.15:1, 배경은 조상 요소 배경색 합성), `color:transparent`/알파 ≤ 0.1, `opacity` < 0.1, `visibility:hidden`, SVG 글자의 `fill`(none·투명·`fill-opacity:0`·뒤 도형/배경과 같은 색) |
-| `OFFSCREEN` | 화면 밖 은닉 | `display:none`(조상 포함), `content-visibility:hidden`, 글자 크기 0~1px, 글자 영역이 문서 밖(`left:-9999px`, `top`, `margin`, `transform`), `text-indent`, 0~1px 상자+overflow·`clip`·`clip-path`(sr-only), 크기 0 SVG, 부모 overflow 잘림, 닫힌 `<details>`, 그 밖에 브라우저가 그리지 않는 요소 |
+| `TRANSPARENT` | 투명 텍스트 | 배경색과 같은 글자색(명암 대비 ≤ 1.15:1, 배경은 조상 요소 배경색 합성), `color:transparent`/알파 ≤ 0.1, `opacity` < 0.1(겹친 opacity 의 곱 포함), `visibility:hidden`, 완전히 투명한 `mask-image`, 한 가지 색 그라데이션 배경 위 같은 색 글자, `<font color>`·CSS 변수로 지정한 색, SVG 글자의 `fill`(none·투명·`fill-opacity:0`·뒤 도형/배경과 같은 색) |
+| `OFFSCREEN` | 화면 밖 은닉 | `display:none`(조상 포함), `content-visibility:hidden`, 글자 크기 0~1px, 글자 영역이 문서 밖(`left:-9999px`, `top`, `margin`, `transform`), `text-indent`, 0~1px 상자+overflow·`clip`·`clip-path`(sr-only), 크기 0 SVG, 변형으로 그리는 크기가 0(`scale:0`, `rotateY(90deg)` 등)·`zoom` 으로 아주 작아진 글자, 부모 overflow 잘림(absolute·fixed 로 상자 밖에 나와 보이는 글은 제외), 닫힌 `<details>`, 그 밖에 브라우저가 그리지 않는 요소 |
 
 - **location = 기법이 적용된 요소**: 투명/화면 밖은 숨김 스타일이 지정된 요소(상속된 경우 지정한 조상),
   자모/닮은꼴은 변형 글자를 직접 담은 요소. 같은 요소에 두 기법이 겹치면 기법별로 따로 기록.
@@ -111,7 +111,7 @@ result.json / result_extra.json 작성 ─ [탐지 완료] (meta.elapsed_sec)
 - **선택자**: `div.notice-board > span.visually-hidden`, `table.tbl tr:nth-of-type(5) > td.title > a:nth-of-type(1)`,
   `iframe[src="https://…/widget/notice"] >>> div.wrap > span.hidden-link`. 브라우저가 자동으로 넣는 `tbody` 는
   후손 결합자(공백)로 건너뛰어 원본 HTML 기준으로도 같은 요소를 가리키게 하고, ID 가 있으면 짧게 고정합니다.
-- **url**: 요소가 있는 페이지의 최종 주소(`#` 제거). iframe 안 요소는 바깥 페이지 주소.
+- **url**: 요소가 있는 페이지의 최종 주소(`#`·세션 ID `;jsessionid=…` 제거). iframe 안 요소는 바깥 페이지 주소.
 - 추가 유형(`result_extra.json`, `technique: "ETC"`): `PLAIN_AD`, `ZERO_WIDTH`, `SEPARATOR`, `LOW_CONTRAST`,
   `HTML_COMMENT`, `NOSCRIPT`, `CSS_CONTENT`, `ATTRIBUTE_TEXT`, `OVERLAP`(다른 요소 뒤에 가려짐), `ILLEGAL_LINK`, `AUTO_REDIRECT`,
   `SCRIPT_INJECTION`, `HIDDEN_IFRAME`, `IMAGE_AD`(OCR) — 설명은 [사용설명서 6장](docs/사용설명서.md#6-탐지-유형)
@@ -161,13 +161,14 @@ nuriguard-cli testsite --port 8765                                # 내장 테�
 ![검증 - 추천 설정 찾기 화면](docs/images/validate.png)
 
 **검증 → 사이트 점검 · 추천 설정** 화면(또는 `nuriguard-cli bench` / `tune`)에서 형태가 서로 다른 벤치마크 사이트 8종
-(정답 119건: 사이트맵에만 있는 옛 글이 있는 기관 누리집, `javascript:` 링크만 있는 전자정부 게시판, iframe 위젯,
-CSS·SVG 은닉 변형 40여 가지, 문자 변형, AJAX 댓글·무한 스크롤 커뮤니티, 게시글 300개 + 달력 함정의 대형 사이트,
+(정답 130건: 사이트맵에만 있는 옛 글이 있는 기관 누리집, `javascript:` 링크·세션 ID 주소가 있는 전자정부 게시판, iframe 위젯,
+CSS·SVG 은닉 변형 50여 가지, 문자 변형(악센트·원 한글·체로키 포함), AJAX 댓글·무한 스크롤 커뮤니티, 게시글 300개 + 달력 함정의 대형 사이트,
 **광고 없는 정상 사이트**)를 실제로 점검해 채점하고,
 판정 기준·대기 시간·동시 탭 수를 하나씩 바꿔 보며 **검출·정확도가 가장 높고 (같으면) 더 빠른 추천 설정**을 찾습니다.
 설정마다 "같은 결과가 나온 값의 범위"도 보여 주므로 기본값이 얼마나 여유 있는지 알 수 있습니다.
 벤치마크로 찾은 문제(스크립트 링크 클릭 뒤 오류 화면, 늦게 끼워 넣는 문구, 높이 0 상자 중복 기록, 도박 예방 안내 오탐,
-달력 함정, 유형 단어 하나뿐인 정상 언급)는 고쳤고, 현재 기본 설정은 8종 모두 **정답 119건 검출·오탐 0건**입니다
+달력 함정, 유형 단어 하나뿐인 정상 언급, 90도 돌린 글·잘림 상자 밖에 나온 글 오탐, 세션 ID 주소 중복)는 고쳤고,
+현재 기본 설정은 8종 모두 **정답 130건 검출·오탐 0건**입니다
 (CI 에서 매번 확인).
 
 ```bash

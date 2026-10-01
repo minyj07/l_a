@@ -1,10 +1,10 @@
 ﻿; NuriGuard 설치 프로그램 (Inno Setup 6)
-;   ISCC.exe /DAppVersion=0.3.2 packaging\installer.iss
+;   ISCC.exe /DAppVersion=0.3.3 packaging\installer.iss
 ; 관리자 권한 없이 사용자 폴더(%LOCALAPPDATA%\Programs\NuriGuard)에 설치됩니다.
 ; 설치 폴더에 모델·플러그인·데이터 폴더가 함께 있어 추가 설치 없이 바로 실행됩니다.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.2"
+  #define AppVersion "0.3.3"
 #endif
 #ifndef Suffix
   #define Suffix ""

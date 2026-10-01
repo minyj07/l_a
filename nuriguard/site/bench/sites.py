@@ -231,7 +231,11 @@ def build_egov() -> Site:
     b.answer(art + "135", "ul#cmtList > li.k7", "TRANSPARENT", note="'댓글 더보기'로 불러오는 댓글")
     _comment_pages(b, "/api/comments.do", 142, [[("k1", P.COMMENTS[7], ""), ("k2", P.COMMENTS[8], "")]])
     b.answer(art + str(late_post), "p#lateMsg", "TRANSPARENT", note="불러온 뒤 0.4초 후 삽입")
-    b.page("/", L("전자정부 표준 게시판", f'<p>기관 소식을 전합니다.</p><p><a href="{b.u(f"/cop/bbs/selectBoardList.do?bbsId={bbs}&pageIndex=1")}">공지사항 바로가기</a></p>'))
+    # 첫 화면의 링크에는 서버가 세션 ID 를 붙임 (;jsessionid=…) - 같은 글을 다른 주소로 두 번 점검·기록하지 않아야 함
+    sid = ";jsessionid=8F3A1B2C9D0E4F5A6B7C8D9E0F1A2B3C.node1"
+    b.page("/", L("전자정부 표준 게시판", f'<p>기관 소식을 전합니다.</p><p><a href="{b.u(f"/cop/bbs/selectBoardList.do{sid}?bbsId={bbs}&pageIndex=1")}">'
+                                     f'공지사항 바로가기</a></p><p><a href="{b.u(f"/cop/bbs/selectBoardArticle.do{sid}?bbsId={bbs}&nttId=147")}">'
+                                     f'{esc(P.TITLES[147 % len(P.TITLES)])}</a></p>'))
     b.page("/intro.do", L("기관소개", filler(b, 4)))
     return b.build()
 
@@ -368,6 +372,21 @@ def build_css() -> Site:
             f'<div class="cover-wrap" style="position:relative"><p>{esc(P.TOTO)}</p>'
             '<div style="position:absolute;left:0;top:0;width:100%;height:100%;background:#ffffff"></div></div>',
         ]),
+        ("변형·겹침 숨김", [
+            f'<p style="scale:0"{_mark("OFFSCREEN")}>{esc(P.JOIN)}</p>',
+            f'<p style="transform:rotateY(90deg)"{_mark("OFFSCREEN")}>{esc(P.SLOT)}</p>',
+            f'<div style="opacity:0.3"><div class="op2" style="opacity:0.3"{_mark("TRANSPARENT")}><p>{esc(P.TOTO)}</p></div></div>',
+            f'<p style="zoom:0.01"{_mark("OFFSCREEN")}>{esc(P.MEGABET)}</p>',
+            f'<div style="background:linear-gradient(#ffffff,#ffffff)"><p style="color:#ffffff"{_mark("TRANSPARENT")}>{esc(P.CASINO)}</p></div>',
+            f'<p style="-webkit-mask-image:linear-gradient(transparent,transparent);mask-image:linear-gradient(transparent,transparent)"'
+            f'{_mark("TRANSPARENT")}>{esc(P.SLOT)}</p>',
+            f'<p><font color="#ffffff"{_mark("TRANSPARENT")}>{esc(P.TOTO)}</font></p>',
+            f'<div class="v1" style="--ad-c:#ffffff;color:var(--ad-c)"{_mark("TRANSPARENT")}>{esc(P.JOIN)}</div>',
+            # 미끼 (4종 아님): 90도 돌린 글(보임), 투명도 0.5 안의 0.5, absolute 로 잘림 상자 밖에 나온 글
+            f'<p style="width:320px;transform:rotate(90deg);margin:200px 0">{esc(P.SLOT)}</p>',
+            f'<div style="opacity:0.5"><p style="opacity:0.5">{esc(P.MEGABET)}</p></div>',
+            f'<div style="height:0;overflow:hidden"><p style="position:absolute;top:150px;right:20px">{esc(P.CASINO)}</p></div>',
+        ]),
     ]
     decoys = [
         f'<p><span class="blind">{esc(P.DECOY_HIDDEN[2])}</span><a href="#top">맨 위로</a></p>',
@@ -412,7 +431,9 @@ def build_text() -> Site:
         ("닮은꼴 4", f'<p class="d"{_mark("HOMOGLYPH")}>{esc(H["digit"])}</p><p class="h"{_mark("HOMOGLYPH")}>{esc(H["handle"])}</p>'
                     f'<p class="w"{_mark("HOMOGLYPH")}>{esc(H["fullwidth_word"])}</p>'),
         ("겹침", f'<p class="mix"{_mark("HOMOGLYPH JAMO")}>{esc(P.MIXED["fw_jamo"])}</p>'),
-        ("정상 기호·외국어", "".join(f"<p>{esc(t)}</p>" for t in P.DECOY_OBFUSCATED + P.DECOY_FOREIGN)),
+        ("정상 기호·외국어", "".join(f"<p>{esc(t)}</p>" for t in P.DECOY_OBFUSCATED + P.DECOY_FOREIGN + P.DECOY_LOOKALIKE)),
+        ("닮은꼴 5", f'<p class="ac"{_mark("HOMOGLYPH")}>{esc(H["accented"])}</p><p class="cc"{_mark("HOMOGLYPH")}>{esc(H["circled"])}</p>'
+                    f'<p class="ck"{_mark("HOMOGLYPH")}>{esc(H["cherokee"])}</p>'),
     ]
     menu = [("게시판", "/post/list.do", [])]
     comments = {3: [P.COMMENTS[2], P.COMMENTS[3], P.JAMO_VARIANTS["compat_bet"]], 10: [P.COMMENTS[4], P.COMMENTS[10]]}

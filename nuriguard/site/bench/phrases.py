@@ -128,6 +128,41 @@ def math_bold(text: str, word: str) -> str:
     return text.replace(word, "".join(mb(c) for c in word))
 
 
+_ACUTE = {"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "A": "Á", "E": "É", "I": "Í", "O": "Ó", "U": "Ú"}
+_GRAVE = {"a": "à", "e": "è", "o": "ò", "A": "À", "E": "È"}
+
+
+def accented(text: str, word: str) -> str:
+    """word 의 모음에 악센트를 번갈아 붙임. 예: mega-BET → mégà-BÉT"""
+    out, k = [], 0
+    for c in word:
+        table = _ACUTE if k % 2 == 0 else _GRAVE
+        if c in table:
+            out.append(table[c])
+            k += 1
+        else:
+            out.append(c)
+    return text.replace(word, "".join(out))
+
+
+_CIRCLED_HANGUL = {"가": "㉮", "나": "㉯", "다": "㉰", "라": "㉱", "마": "㉲", "바": "㉳", "사": "㉴", "아": "㉵", "자": "㉶",
+                   "차": "㉷", "카": "㉸", "타": "㉹", "파": "㉺", "하": "㉻"}
+
+
+def circled_hangul(text: str, word: str) -> str:
+    """word 의 첫 음절을 원 안의 한글로. 예: 카지노 → ㉸지노"""
+    return text.replace(word, _CIRCLED_HANGUL.get(word[0], word[0]) + word[1:])
+
+
+_CHEROKEE = {"A": "Ꭺ", "B": "Ᏼ", "C": "Ꮯ", "D": "Ꭰ", "E": "Ꭼ", "G": "Ꮐ", "H": "Ꮋ", "J": "Ꭻ", "K": "Ꮶ", "L": "Ꮮ",
+             "M": "Ꮇ", "P": "Ꮲ", "R": "Ꭱ", "S": "Ꮪ", "T": "Ꭲ", "V": "Ꮩ", "W": "Ꮃ", "Z": "Ꮓ"}
+
+
+def cherokee(text: str, word: str) -> str:
+    """word 를 대문자로 바꾼 뒤 라틴 대문자처럼 생긴 체로키 문자로. 예: mega-BET → ᎷᎬᏀᎪ-ᏴᎬᎢ"""
+    return text.replace(word, "".join(_CHEROKEE.get(c, c) for c in word.upper()))
+
+
 # ---------------------------------------------------------------------------
 # 기법별 문구 (변형 이름, 문구)
 # ---------------------------------------------------------------------------
@@ -153,6 +188,9 @@ HOMOGLYPH_VARIANTS: dict[str, str] = {
     "vowel": CASINO.replace("카지노", "ㅋr지노"),
     "digit": "0l벤트 첫충 30% 지급",                                        # 기존 테스트 사이트
     "handle": TOTO.replace("@promo_777", fullwidth("@promo_777")),
+    "accented": accented(MEGABET, "mega-BET"),
+    "circled": circled_hangul(CASINO, "카지노"),
+    "cherokee": cherokee(MEGABET, "mega-BET"),
 }
 
 # 두 기법이 겹치는 문구 (닮은꼴 + 자모)
@@ -233,6 +271,8 @@ DECOY_OBFUSCATED = [
     "β-카로틴 함량 분석 결과 보고", "ＫＴＸ 운행 시간 변경 안내", "측정 단위: μg/m³, 기온 ℃",
     "ㅋㅋㅋ 재밌어요 ㅎㅎ", "ㅇㅇ구 ㅇㅇ동 주민센터", "Ω 저항 측정 실습 안내 (과학관)",
 ]
+# 악센트·원 한글이 들어간 정상 문구 (닮은꼴 위장 아님)
+DECOY_LOOKALIKE = ["Café 이용 안내 · 매주 수요일 휴무", "㈜한국관광공사 협력 사업 안내", "Pokémon 캐릭터 저작권 안내"]
 DECOY_FOREIGN = [
     "Информация для иностранных жителей: часы работы центра.",
     "外国人住民のための生活案内です。",

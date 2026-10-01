@@ -28,6 +28,11 @@ _MATH_RE = re.compile(r"[\U0001d400-\U0001d7ff]")
 _ENCLOSED_RE = re.compile(r"[①-⓿\U0001f100-\U0001f1ff]")
 _MODIFIER_RE = re.compile(r"[ᴀ-ᶿʰ-˿⁰-₟ꜰ-ꟿ]")
 _LETTERLIKE_RE = re.compile(r"[℀-⅏]")
+# 라틴 문자처럼 생긴 체로키·리수 문자
+_LATIN_LIKE_RE = re.compile(r"[\u13a0-\u13ff\uab70-\uabbf\ua4d0-\ua4ff]")
+# 원·괄호 한글 (㉸ = 원 안의 '카', ㈜ = (주)) - 그 자체로는 흔해서 정규화로 키워드가 드러날 때만 위장으로 봄
+_ENCLOSED_HANGUL_RE = re.compile(r"[\u3200-\u321e\u3260-\u327e]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _LEET_WORD_RE = re.compile(r"(?i)\b[a-z]*[a-z][0-9@$][a-z0-9@$]*[a-z][a-z0-9]*\b")
 
 # 보이지 않는 문자
@@ -49,6 +54,10 @@ class ConfusableInfo:
     enclosed: int = 0
     modifier: int = 0
     letterlike: int = 0
+    latin_like: int = 0          # 라틴 문자처럼 생긴 체로키·리수 문자
+    accented: int = 0            # 악센트 붙은 라틴 문자 (한글 문장 속, mégà)
+    accented_words: int = 0      # 악센트 문자가 2개 이상 섞인 영단어 (mégà, cásínó - Café·Pokémon 은 해당 없음)
+    enclosed_hangul: int = 0     # 원·괄호 한글 (㉸지노)
     vowel_lookalike: int = 0
     leet_words: int = 0
     samples: list[str] = field(default_factory=list)
@@ -57,18 +66,21 @@ class ConfusableInfo:
     def strong(self) -> bool:
         """그 자체로 닮은꼴 위장으로 볼 수 있는 문자가 있는지."""
         return bool(self.fullwidth_alnum or self.cyrillic or self.greek or self.math or self.enclosed
-                    or self.modifier or self.letterlike or self.vowel_lookalike)
+                    or self.modifier or self.letterlike or self.vowel_lookalike or self.latin_like or self.accented_words)
 
     @property
     def any(self) -> bool:
-        return self.strong or bool(self.fullwidth_symbol or self.leet_words)
+        # 악센트 문자·원 한글은 외국어·회사명((주))에 흔하므로 정규화해야 키워드가 드러날 때만 위장 (strong 아님)
+        return self.strong or bool(self.fullwidth_symbol or self.leet_words or self.accented or self.enclosed_hangul)
 
     def describe(self) -> str:
         parts = []
         for name, label in (("fullwidth_alnum", "전각 영숫자"), ("fullwidth_symbol", "전각 기호"),
                             ("cyrillic", "키릴 문자"), ("greek", "그리스 문자"), ("math", "수학 영숫자"),
                             ("enclosed", "원·사각 문자"), ("modifier", "위첨자·소형 문자"),
-                            ("letterlike", "문자형 기호"), ("vowel_lookalike", "모음 대용 영문"),
+                            ("letterlike", "문자형 기호"), ("latin_like", "라틴 문자 닮은 체로키·리수 문자"),
+                            ("accented", "악센트 붙은 라틴 문자"), ("enclosed_hangul", "원·괄호 한글"),
+                            ("vowel_lookalike", "모음 대용 영문"),
                             ("leet_words", "숫자 섞은 영단어")):
             n = getattr(self, name)
             if n:
@@ -116,6 +128,21 @@ def confusables(text: str) -> ConfusableInfo:
     info.greek = _mixed_script_letters(text, _GREEK_RE)
     if info.greek:
         note(_GREEK_RE.findall(text))
+    # 체로키·리수 문자는 국내 누리집에 실제 문장으로 쓰일 일이 없으므로 섞인 비율과 관계없이 셈
+    ll = _LATIN_LIKE_RE.findall(text)
+    info.latin_like = len(ll)
+    note(ll)
+    from ..core.textnorm import ACCENTED
+
+    acc = [c for c in text if ord(c) in ACCENTED]
+    # 한글 문장 속에 섞인 경우만 (프랑스어·베트남어 문장 자체는 제외)
+    if acc and any("가" <= c <= "힣" for c in text):
+        info.accented = len(acc)
+        info.accented_words = sum(1 for w in _LATIN_WORD_RE.findall(text) if sum(ord(c) in ACCENTED for c in w) >= 2)
+        note(acc)
+    eh = _ENCLOSED_HANGUL_RE.findall(text)
+    info.enclosed_hangul = len(eh)
+    note(eh)
     for attr, rx in (("math", _MATH_RE), ("enclosed", _ENCLOSED_RE), ("modifier", _MODIFIER_RE), ("letterlike", _LETTERLIKE_RE)):
         found = rx.findall(text)
         if attr == "letterlike":

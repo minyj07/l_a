@@ -49,7 +49,9 @@ class BenchHandler(http.server.BaseHTTPRequestHandler):
         if "delete" in parts.path.lower():
             srv.forbidden.append(self.path)
             return self._send(403, b"<h1>forbidden</h1>", "text/html; charset=utf-8")
-        rest = (m.group(2) or "/") + ("?" + parts.query if parts.query else "")
+        # 자바 서버처럼 경로의 세션 ID(;jsessionid=…)는 페이지를 찾을 때 무시
+        path = re.sub(r";jsessionid=[^/?#]*", "", m.group(2) or "/", flags=re.I)
+        rest = path + ("?" + parts.query if parts.query else "")
         page = site.lookup(rest)
         if page is None:
             return self._send(404, "<h1>404</h1>".encode(), "text/html; charset=utf-8")

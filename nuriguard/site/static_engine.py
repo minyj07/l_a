@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -19,7 +20,8 @@ import lxml.html
 from lxml import etree
 
 from . import challenge
-from .css import StyleSheets, cascade, compile_selector, contrast, font_size_px, length_px, over, parse_color
+from .css import (StyleSheets, cascade, compile_selector, contrast, font_size_px, gradient_colors, length_px, over,
+                  parse_color, solid_gradient)
 from .model import ElementRec, FrameSnapshot, HideInfo, PageSnapshot
 from .urls import strip_fragment
 
@@ -36,7 +38,7 @@ INLINE = {"a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "dfn", "
           "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
           "wbr", "label", "img", "del", "ins", "big", "tt", "strike", "nobr"}
 SUSP_RE = re.compile(
-    "[̀-ͯͰ-ϿЀ-ԯᄀ-ᇿᴀ-ᶿ -‏ -  -⁯"
+    "[\u00c0-\u024f\u1e00-\u1eff\u13a0-\u13ff\uab70-\uabbf\ua4d0-\ua4ff̀-ͯͰ-ϿЀ-ԯᄀ-ᇿᴀ-ᶿ -‏ -  -⁯"
     "⁰-₟℀-↏①-⓿　㄰-㆏㈀-㋿ꥠ-꥿ힰ-퟿"
     "︀-️﻿＀-￯­\U0001d400-\U0001d7ff\U0001f100-\U0001f1ff]|[a-z][0-9]+[a-z]", re.I)
 _WS = re.compile(r"[ \t\n\r\f]+")
@@ -63,6 +65,31 @@ def css_escape(ident: str) -> str:
         else:
             out.append("\\" + ch)
     return "".join(out)
+
+
+def _transform_collapsed(tr: str) -> bool:
+    """transform 값이 가로나 세로를 0 으로 납작하게 만드는지 (scale(0)·scaleX(0)·scale(1,0)·matrix·rotateX/Y(90deg))."""
+    low = tr.lower()
+    for name, args in re.findall(r"(scale(?:x|y|3d)?|matrix(?:3d)?|rotate(?:x|y))\(([^)]*)\)", low):
+        try:
+            nums = [float(x) for x in re.findall(r"-?[\d.]+(?:e-?\d+)?", args)]
+        except ValueError:
+            continue
+        if not nums:
+            continue
+        if name in ("scalex", "scaley") and abs(nums[0]) < 0.02:
+            return True
+        if name in ("scale", "scale3d") and (abs(nums[0]) < 0.02 or abs(nums[1] if len(nums) > 1 else nums[0]) < 0.02):
+            return True
+        if name == "matrix" and len(nums) >= 4 and (math.hypot(nums[0], nums[1]) < 0.02 or math.hypot(nums[2], nums[3]) < 0.02):
+            return True
+        if name == "matrix3d" and len(nums) >= 6 and (math.hypot(nums[0], nums[1]) < 0.02 or math.hypot(nums[4], nums[5]) < 0.02):
+            return True
+        if name in ("rotatex", "rotatey"):
+            deg = nums[0] * (180 / math.pi if "rad" in args else 1)
+            if abs((abs(deg) % 180) - 90) < 1:
+                return True
+    return False
 
 
 class _Doc:
@@ -437,6 +464,84 @@ class StaticAnalyzer:
             cur = cur.getparent()
         return None
 
+    @staticmethod
+    def _opacity_of(doc: _Doc, cur: Any) -> float:
+        op = doc.style(cur, "opacity")
+        try:
+            v = float(op[:-1]) / 100 if op.endswith("%") else float(op) if op else 1.0
+        except ValueError:
+            v = 1.0
+        m = re.search(r"opacity\(\s*([\d.]+)(%?)\s*\)", doc.style(cur, "filter") or "")
+        if m:
+            v = min(v, float(m.group(1)) / (100 if m.group(2) else 1))
+        return v
+
+    def _stacked_opacity_origin(self, doc: _Doc, el: Any) -> tuple[Any, float] | None:
+        """겹친 투명도: 조상들의 opacity 를 곱한 값이 기준 미만이 되는 첫 요소 (0.3 안의 0.3 = 0.09)."""
+        chain = [a for a in [el, *el.iterancestors()] if isinstance(a.tag, str) and self._opacity_of(doc, a) < 0.999]
+        if len(chain) < 2:
+            return None
+        p = 1.0
+        for a in reversed(chain):
+            p *= self._opacity_of(doc, a)
+            if p < self.opacity_min:
+                return a, p
+        return None
+
+    @staticmethod
+    def _mask_origin(doc: _Doc, el: Any) -> Any:
+        """완전히 투명한 그라데이션 마스크 (mask-image:linear-gradient(transparent,transparent))."""
+        cur = el
+        while cur is not None and isinstance(cur.tag, str):
+            img = doc.style(cur, "mask-image") or doc.style(cur, "-webkit-mask-image") or doc.style(cur, "mask") or doc.style(cur, "-webkit-mask")
+            cols = gradient_colors(img) if img else None
+            if cols and all(c[3] <= 0.05 for c in cols):
+                return cur
+            cur = cur.getparent()
+        return None
+
+    @staticmethod
+    def _zoom_origin(doc: _Doc, el: Any, font_px: float) -> tuple[Any, str] | None:
+        """zoom 을 곱한 실제 글자 크기가 1px 이하."""
+        z, origin = 1.0, None
+        for a in [el, *el.iterancestors()]:
+            if not isinstance(a.tag, str):
+                break
+            v = doc.style(a, "zoom")
+            if v:
+                try:
+                    f = float(v[:-1]) / 100 if v.endswith("%") else float(v)
+                except ValueError:
+                    continue
+                if 0 < f < 1:
+                    z *= f
+                    origin = a
+        if origin is not None and font_px * z <= 1:
+            return origin, f"zoom:{doc.style(origin, 'zoom')}"
+        return None
+
+    @staticmethod
+    def _escapes_clip(doc: _Doc, el: Any, clipper: Any) -> bool:
+        """absolute·fixed 요소의 기준 상자가 잘림 상자 바깥이면 그 잘림에 걸리지 않음 (보임)."""
+        def is_cb(e: Any) -> bool:
+            return doc.style(e, "position") not in ("", "static") or doc.style(e, "transform") not in ("", "none")
+        e = el
+        while e is not None and e is not clipper and isinstance(e.tag, str):
+            pos = doc.style(e, "position")
+            if pos == "fixed":
+                return True
+            if pos == "absolute":
+                cb = e.getparent()
+                while cb is not None and isinstance(cb.tag, str) and not is_cb(cb):
+                    cb = cb.getparent()
+                inside = cb is not None and isinstance(cb.tag, str) and (cb is clipper or clipper in cb.iterancestors())
+                if not inside:
+                    return True
+                e = cb
+                continue
+            e = e.getparent()
+        return False
+
     def _offscreen_origin(self, doc: _Doc, el: Any) -> tuple[Any, str] | None:
         cur = el
         while cur is not None and isinstance(cur.tag, str) and cur.tag.lower() not in ("body", "html"):
@@ -452,9 +557,13 @@ class StaticAnalyzer:
             if ml is not None and ml <= -500:
                 reasons.append(f"margin-left:{s['margin-left']}")
             tr = s.get("transform", "")
-            m = re.search(r"translate(?:x|3d)?\(\s*(-?[\d.]+)px", tr or "")
+            m = re.search(r"translate(?:x|3d)?\(\s*(-?[\d.]+)px", tr or "", re.I)
             if m and float(m.group(1)) <= -500:
                 reasons.append(f"transform:{tr}")
+            tp = s.get("translate", "")
+            m = re.match(r"\s*(-?[\d.]+)px", tp or "")
+            if m and float(m.group(1)) <= -500:
+                reasons.append(f"translate:{tp}")
             if reasons:
                 return cur, (f"position:{pos};" if pos else "") + ";".join(reasons)
             cur = cur.getparent()
@@ -473,14 +582,19 @@ class StaticAnalyzer:
             if re.search(r"inset\(\s*(50|100)%|circle\(\s*0", cp or ""):
                 return cur, f"clip-path:{cp}"
             ov = s.get("overflow", "") or s.get("overflow-x", "") or s.get("overflow-y", "")
-            if ov in ("hidden", "clip"):
+            if ov in ("hidden", "clip") and not self._escapes_clip(doc, el, cur):
                 for k in ("width", "height", "max-height"):
                     v = length_px(s.get(k, ""))
                     if v is not None and v <= 1:
                         return cur, f"{k}:{s[k]};overflow:hidden"
             tr = s.get("transform", "")
-            if re.search(r"scale[xy]?\(\s*0(\.0+)?\s*[,)]", tr or ""):
+            if tr and tr != "none" and _transform_collapsed(tr):
                 return cur, f"transform:{tr}"
+            sc = s.get("scale", "")
+            if sc and sc != "none":
+                nums = [float(x) for x in re.findall(r"-?[\d.]+", sc)[:2]]
+                if nums and (abs(nums[0]) < 0.02 or abs(nums[-1] if len(nums) > 1 else nums[0]) < 0.02):
+                    return cur, f"scale:{sc}"
             cur = cur.getparent()
         return None
 
@@ -492,7 +606,15 @@ class StaticAnalyzer:
             s = doc.styles.get(cur, {})
             img = s.get("background-image", "")
             if img and img != "none":
-                return None, cur
+                g = solid_gradient(img)   # 한 가지 색만 쓴 그라데이션은 그 색의 배경과 같음
+                if g is None:
+                    return None, cur
+                layers.append(g)
+                origin = origin if origin is not None else cur
+                if g[3] >= 0.99:
+                    break
+                cur = cur.getparent()
+                continue
             col = parse_color(s.get("background-color", "")) if s.get("background-color") else None
             if col and col[3] > 0:
                 layers.append(col)
@@ -541,6 +663,13 @@ class StaticAnalyzer:
             op = self._opacity_origin(doc, el)
             if op is not None:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
+            elif dn is None:
+                so = self._stacked_opacity_origin(doc, el)
+                if so is not None:
+                    hide.append(("TRANSPARENT", f"opacity(겹침) {so[1]:.3f}", so[0]))
+            mo = self._mask_origin(doc, el) if dn is None else None
+            if mo is not None:
+                hide.append(("TRANSPARENT", f"mask-image:{doc.style(mo, 'mask-image') or doc.style(mo, '-webkit-mask-image')}", mo))
             hide.extend(self._visibility_hides(doc, el))
             fill = comp["fill"]
             # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색 (SVG 글자는 fill 로 따로 판정)
@@ -570,6 +699,10 @@ class StaticAnalyzer:
                 clip = self._clip_origin(doc, el)
                 if clip is not None:
                     hide.append(("OFFSCREEN", clip[1], clip[0]))
+                elif comp["font-size"] > 1:
+                    zo = self._zoom_origin(doc, el, comp["font-size"])
+                    if zo is not None:
+                        hide.append(("OFFSCREEN", zo[1], zo[0]))
             r = rec_for(el)
             r.own = own
             r.has_text = True

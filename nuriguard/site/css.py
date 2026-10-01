@@ -3,6 +3,7 @@
 - <style>, <link rel=stylesheet>, @import, style 속성을 읽어 선택자 우선순위(명시도)·!important·
   순서에 따라 요소별 지정값을 계산하고, 상속 속성(color, visibility, font-size, text-indent 등)을 반영합니다.
 - @media 는 데스크톱 화면(가로 1920px) 기준으로 평가합니다.
+- CSS 변수(--이름, var())는 상속을 따라 풀고, 옛 표현 속성(<font color>, bgcolor, <body text>)도 반영합니다.
 - 레이아웃 계산은 하지 않으므로 '화면 밖' 판정은 선언값(left:-9999px 등) 기준입니다.
 """
 
@@ -31,6 +32,7 @@ RELEVANT = {
     "transform", "width", "height", "max-height", "max-width", "overflow", "overflow-x", "overflow-y",
     "filter", "-webkit-text-fill-color", "margin-left", "margin-top", "content", "text-shadow",
     "content-visibility", "fill", "fill-opacity", "stroke",
+    "scale", "translate", "rotate", "zoom", "mask-image", "-webkit-mask-image", "mask", "-webkit-mask",
 }
 INHERITED = {"color", "visibility", "font-size", "text-indent", "-webkit-text-fill-color", "text-shadow"}
 
@@ -59,6 +61,8 @@ def parse_color(value: str) -> tuple[float, float, float, float] | None:
     if v in NAMED:
         r, g, b = NAMED[v]
         return (r, g, b, 1.0)
+    if re.fullmatch(r"[0-9a-f]{6}", v):   # 옛 표현 속성의 # 없는 색 (bgcolor=ffffff)
+        v = "#" + v
     if v.startswith("#"):
         h = v[1:]
         try:
@@ -182,30 +186,80 @@ def parse_declarations(block: str) -> dict[str, tuple[str, bool]]:
         if ":" not in part:
             continue
         k, v = part.split(":", 1)
-        k = k.strip().lower()
-        if not k or k.startswith("--"):
+        k = k.strip()
+        k = k if k.startswith("--") else k.lower()   # CSS 변수 이름은 대소문자 구분
+        if not k:
             continue
         important = "!important" in v.lower()
         v = re.sub(r"!\s*important", "", v, flags=re.I).strip()
-        if k == "background":
-            col = _background_color(v)
-            out["background-color"] = (col, important)
-            if "url(" in v.lower() or "gradient(" in v.lower():
-                out["background-image"] = (v, important)
-            elif v.lower() in ("none", "transparent") or col:
-                out.setdefault("background-image", ("none", important))
+        if k.startswith("--") or "var(" in v.lower():
+            # CSS 변수와 변수를 쓰는 값은 요소마다 변수를 푼 뒤 펼침 (expand_value)
+            out[k] = (v, important)
             continue
-        if k == "font":
-            size = font_shorthand_size(v)
-            if size is not None:
-                out["font-size"] = (size, important)
-            continue
-        if k == "overflow":
-            parts = v.split()
-            out["overflow-x"] = (parts[0], important)
-            out["overflow-y"] = (parts[-1], important)
-        out[k] = (v, important)
+        for k2, v2 in expand_value(k, v).items():
+            if k2 == "background-image" and k == "background" and v2 == "none":
+                out.setdefault(k2, (v2, important))
+            else:
+                out[k2] = (v2, important)
     return out
+
+
+def expand_value(k: str, v: str) -> dict[str, str]:
+    """축약 속성(background·font·overflow)을 개별 속성으로 펼침."""
+    if k == "background":
+        col = _background_color(v)
+        out = {"background-color": col}
+        if "url(" in v.lower() or "gradient(" in v.lower():
+            out["background-image"] = v
+        elif v.lower() in ("none", "transparent") or col:
+            out["background-image"] = "none"
+        return out
+    if k == "font":
+        size = font_shorthand_size(v)
+        return {"font-size": size} if size is not None else {}
+    if k == "overflow":
+        parts = v.split() or [v]
+        return {"overflow-x": parts[0], "overflow-y": parts[-1], "overflow": v}
+    return {k: v}
+
+
+_VAR_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*(?:\([^()]*\)[^()]*)*))?\)")
+
+
+def resolve_vars(value: str, env: dict[str, str]) -> str:
+    """var(--이름, 대체값) 을 변수 값으로 바꿈 (중첩은 3단계까지)."""
+    for _ in range(3):
+        if "var(" not in value:
+            break
+        value = _VAR_RE.sub(lambda m: env.get(m.group(1), (m.group(2) or "").strip()), value)
+    return value.strip()
+
+
+def gradient_colors(value: str) -> list[tuple[float, float, float, float]] | None:
+    """그라데이션 이미지의 색 목록 (url() 이미지가 섞였거나 그라데이션이 아니면 None)."""
+    low = (value or "").lower()
+    if "url(" in low or "gradient(" not in low:
+        return None
+    cols = []
+    for tok in re.findall(r"#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|\b[a-z]+\b", low):
+        if tok in ("to", "at", "in", "deg", "turn", "circle", "ellipse", "closest", "farthest", "side", "corner"):
+            continue
+        c = parse_color(tok)
+        if c is not None:
+            cols.append(c)
+    return cols or None
+
+
+def solid_gradient(value: str) -> tuple[float, float, float, float] | None:
+    """한 가지 색만 쓴 그라데이션이면 그 색 (linear-gradient(#fff,#fff))."""
+    cols = gradient_colors(value)
+    if not cols:
+        return None
+    c0 = cols[0]
+    for c in cols:
+        if max(abs(c[0] - c0[0]), abs(c[1] - c0[1]), abs(c[2] - c0[2]), abs(c[3] - c0[3]) * 255) > 8:
+            return None
+    return c0
 
 
 def _background_color(v: str) -> str:
@@ -412,7 +466,7 @@ def cascade(doc: Any, sheets: StyleSheets) -> tuple[dict[Any, dict[str, str]], d
                 continue
             d = matched.setdefault(el, {})
             for prop, (val, imp) in rule.decls.items():
-                if prop not in RELEVANT:
+                if prop not in RELEVANT and not prop.startswith("--"):
                     continue
                 key = (1 if imp else 0, origin_rank, rule.specificity, rule.order)
                 prev = d.get(prop)
@@ -421,6 +475,24 @@ def cascade(doc: Any, sheets: StyleSheets) -> tuple[dict[Any, dict[str, str]], d
 
     for r in ua.rules:
         apply(r, 0)
+    # 옛 표현 속성 (<font color>, bgcolor, <body text>) - 저자 CSS 어떤 규칙보다도 우선순위가 낮음
+    hint_key = (0, 1, (0, 0, 0, 0), -1)
+    for el in doc.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tag = el.tag.lower()
+        hints = {}
+        if tag == "font" and el.get("color"):
+            hints["color"] = el.get("color").strip()
+        if tag == "body" and el.get("text"):
+            hints["color"] = el.get("text").strip()
+        if tag in ("body", "table", "tr", "td", "th") and el.get("bgcolor"):
+            hints["background-color"] = el.get("bgcolor").strip()
+        if hints:
+            d = matched.setdefault(el, {})
+            for prop, val in hints.items():
+                if prop not in d or hint_key >= d[prop][0]:
+                    d[prop] = (hint_key, val)
     for r in sheets.rules:
         apply(r, 1)
     # style 속성 (명시도 최고, !important 규칙보다는 낮음)
@@ -432,10 +504,39 @@ def cascade(doc: Any, sheets: StyleSheets) -> tuple[dict[Any, dict[str, str]], d
             continue
         d = matched.setdefault(el, {})
         for prop, (val, imp) in parse_declarations(style).items():
-            if prop not in RELEVANT:
+            if prop not in RELEVANT and not prop.startswith("--"):
                 continue
             key = (1 if imp else 0, 2, (1, 0, 0, 0), 0)
             prev = d.get(prop)
             if prev is None or key >= prev[0]:
                 d[prop] = (key, val)
-    return {el: {k: v[1] for k, v in d.items()} for el, d in matched.items()}, pseudo
+    styles = {el: {k: v[1] for k, v in d.items()} for el, d in matched.items()}
+    _apply_vars(doc, styles)
+    return styles, pseudo
+
+
+def _apply_vars(doc: Any, styles: dict[Any, dict[str, str]]) -> None:
+    """CSS 변수(상속됨)를 요소마다 풀어 var() 를 쓴 값을 바꾸고 축약 속성을 펼침. 변수 항목은 지움."""
+    if not any(k.startswith("--") or "var(" in v for d in styles.values() for k, v in d.items()):
+        return
+    envs: dict[Any, dict[str, str]] = {}
+    for el in doc.iter():
+        if not isinstance(el.tag, str):
+            continue
+        parent = el.getparent()
+        env = envs.get(parent, {}) if parent is not None else {}
+        d = styles.get(el)
+        if d:
+            own = {k: v for k, v in d.items() if k.startswith("--")}
+            if own:
+                env = dict(env)
+                for k, v in own.items():
+                    env[k] = resolve_vars(v, env)
+            for k in [k for k, v in d.items() if not k.startswith("--") and "var(" in v]:
+                val = resolve_vars(d.pop(k), env)
+                for k2, v2 in expand_value(k, val).items():
+                    if k2 in RELEVANT:
+                        d[k2] = v2
+            for k in own:
+                d.pop(k, None)
+        envs[el] = env
