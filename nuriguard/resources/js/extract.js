@@ -37,8 +37,8 @@
     'title', 'desc', 'metadata', 'defs', 'symbol', 'clipPath', 'clippath', 'mask', 'pattern', 'marker',
     'linearGradient', 'lineargradient', 'radialGradient', 'radialgradient', 'filter']);
   const isSvgEl = (el) => typeof SVGElement !== 'undefined' && el instanceof SVGElement;
-  // 의심 문자: 키릴/그리스/전각·반각/한글 자모/수학 영숫자/원문자/폭 0·방향 제어/결합 부호/소형 대문자 등
-  const SUSP = new RegExp("[\\u0300-\\u036f\\u0370-\\u03ff\\u0400-\\u052f\\u1100-\\u11ff\\u1d00-\\u1dbf\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2070-\\u209f\\u2100-\\u218f\\u2460-\\u24ff\\u2e80-\\u2eff\\u3000\\u3130-\\u318f\\u3200-\\u32ff\\ua960-\\ua97f\\ud7b0-\\ud7ff\\ufe00-\\ufe0f\\ufe30-\\ufe4f\\ufeff\\uff00-\\uffef\\u00ad]|\\ud835[\\udc00-\\udfff]|\\ud83c[\\udd00-\\uddff]|[a-z][0-9]+[a-z]", "i");
+  // 의심 문자: 악센트 라틴/체로키·리수/키릴/그리스/전각·반각/한글 자모/수학 영숫자/원문자/폭 0·방향 제어/결합 부호/소형 대문자 등
+  const SUSP = new RegExp("[\\u00c0-\\u024f\\u1e00-\\u1eff\\u13a0-\\u13ff\\uab70-\\uabbf\\ua4d0-\\ua4ff\\u0300-\\u036f\\u0370-\\u03ff\\u0400-\\u052f\\u1100-\\u11ff\\u1d00-\\u1dbf\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2070-\\u209f\\u2100-\\u218f\\u2460-\\u24ff\\u2e80-\\u2eff\\u3000\\u3130-\\u318f\\u3200-\\u32ff\\ua960-\\ua97f\\ud7b0-\\ud7ff\\ufe00-\\ufe0f\\ufe30-\\ufe4f\\ufeff\\uff00-\\uffef\\u00ad]|\\ud835[\\udc00-\\udfff]|\\ud83c[\\udd00-\\uddff]|[a-z][0-9]+[a-z]", "i");
   const clean = (s) => (s || '').replace(/[ \t\n\r\f]+/g, ' ').trim();
 
   // ---------------------------------------------------------------- 캐시
@@ -213,6 +213,19 @@
     return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
   };
   const contrast = (a, b) => { const la = lum(a), lb = lum(b); return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); };
+  // 그라데이션의 색 목록 (url() 이미지가 섞였으면 null)
+  const gradientColors = (img) => {
+    if (!img || img === 'none' || /url\(/i.test(img) || !/gradient\(/i.test(img)) return null;
+    const cols = (img.match(/rgba?\([^)]*\)|color\(srgb[^)]*\)|transparent/g) || []).map(parseColor).filter(Boolean);
+    return cols.length ? cols : null;
+  };
+  const solidGradient = (img) => {
+    const cols = gradientColors(img);
+    if (!cols) return null;
+    const c0 = cols[0];
+    for (const k of cols) if (Math.max(Math.abs(k[0] - c0[0]), Math.abs(k[1] - c0[1]), Math.abs(k[2] - c0[2]), Math.abs(k[3] - c0[3]) * 255) > 8) return null;
+    return c0;
+  };
   const bgMap = new Map();
   // 요소 뒤의 실제 배경색 (배경 이미지가 있으면 unknown)
   const effectiveBg = (el) => {
@@ -222,7 +235,14 @@
     let unknown = false, origin = null;
     for (let a = el; a && a.nodeType === 1; a = a.parentElement) {
       const c = cs(a);
-      if (c.backgroundImage && c.backgroundImage !== 'none') { unknown = true; origin = origin || a; break; }
+      if (c.backgroundImage && c.backgroundImage !== 'none') {
+        // 한 가지 색만 쓴 그라데이션(linear-gradient(#fff,#fff) 등)은 그 색의 배경과 같음
+        const g = solidGradient(c.backgroundImage);
+        if (!g) { unknown = true; origin = origin || a; break; }
+        layers.push(g); if (!origin) origin = a;
+        if (g[3] >= 0.99) break;
+        continue;
+      }
       const bc = parseColor(c.backgroundColor);
       if (bc && bc[3] > 0) { layers.push(bc); if (!origin) origin = a; if (bc[3] >= 0.99) break; }
     }
@@ -287,16 +307,89 @@
       const ov = (c.overflowX !== 'visible' || c.overflowY !== 'visible');
       if (ov && (r[2] <= 1.5 || r[3] <= 1.5)) why = 'size:' + Math.round(r[2]) + 'x' + Math.round(r[3]) + ';overflow:hidden';
       else if (c.transform && c.transform !== 'none') {
-        const m = c.transform.match(/^matrix\(([^)]+)\)$/);
+        // 가로·세로 축의 길이로 판단 (rotate(90deg) 처럼 돌리기만 한 것은 납작해진 것이 아님)
+        const m = c.transform.match(/^matrix(3d)?\(([^)]+)\)$/);
         if (m) {
-          const v = m[1].split(',').map(parseFloat);
-          if (Math.abs(v[0]) < 0.02 || Math.abs(v[3]) < 0.02) why = 'transform:' + c.transform;
+          const v = m[2].split(',').map(parseFloat);
+          const sx = m[1] ? Math.hypot(v[0], v[1]) : Math.hypot(v[0], v[1]);
+          const sy = m[1] ? Math.hypot(v[4], v[5]) : Math.hypot(v[2], v[3]);
+          if (sx < 0.02 || sy < 0.02) why = 'transform:' + c.transform;
         }
+      }
+      if (!why && c.scale && c.scale !== 'none') {
+        const v = c.scale.split(/\s+/).map(parseFloat);
+        if (v.length && (Math.abs(v[0]) < 0.02 || Math.abs(v.length > 1 ? v[1] : v[0]) < 0.02)) why = 'scale:' + c.scale;
       }
     }
     const res = why ? [el, why] : clipOrigin(el.parentElement);
     clipMap.set(el, res);
     return res;
+  };
+  // 겹친 투명도: 조상들의 opacity 를 곱한 값이 기준 미만이 되는 첫 요소 (0.3 안의 0.3 = 0.09)
+  const opOf = (e) => {
+    const ce = cs(e);
+    let o = parseFloat(ce.opacity);
+    const fm = (ce.filter || '').match(/opacity\(\s*([\d.]+)(%?)\s*\)/);
+    if (fm) o = Math.min(isNaN(o) ? 1 : o, fm[2] ? parseFloat(fm[1]) / 100 : parseFloat(fm[1]));
+    return isNaN(o) ? 1 : o;
+  };
+  const stackedOpacityOrigin = (el) => {
+    const chain = [];
+    for (let a = el; a && a.nodeType === 1 && a !== root; a = a.parentElement) if (opOf(a) < 0.999) chain.unshift(a);
+    if (chain.length < 2) return null;
+    let p = 1;
+    for (const e of chain) { p *= opOf(e); if (p < OPACITY_MIN) return [e, p]; }
+    return null;
+  };
+  // 마스크 이미지가 완전히 투명한 그라데이션 (mask-image:linear-gradient(transparent,transparent))
+  const maskMap = new Map();
+  const maskOrigin = (el) => {
+    if (!el || el.nodeType !== 1 || el === root) return null;
+    if (maskMap.has(el)) return maskMap.get(el);
+    const ce = cs(el);
+    const img = ce.maskImage || ce.webkitMaskImage || '';
+    const cols = gradientColors(img);
+    const r = (cols && cols.every((k) => k[3] <= 0.05)) ? el : maskOrigin(el.parentElement);
+    maskMap.set(el, r);
+    return r;
+  };
+  // 변형(transform·scale·rotate·원근)으로 그려지는 크기가 0 이 된 가장 바깥 요소 (배치 크기는 그대로)
+  const collapseMap = new Map();
+  const collapsed = (e) => {
+    if (collapseMap.has(e)) return collapseMap.get(e);
+    let r = false;
+    if (!isSvgEl(e) && e.offsetWidth >= 2 && e.offsetHeight >= 2) {
+      const b = e.getBoundingClientRect();
+      r = b.width < 0.5 || b.height < 0.5;
+    }
+    collapseMap.set(e, r);
+    return r;
+  };
+  const collapseOrigin = (el) => {
+    let o = null;
+    for (let a = el; a && a.nodeType === 1 && a !== root && a !== body; a = a.parentElement) {
+      if (collapsed(a)) o = a; else if (o) break;
+    }
+    return o;
+  };
+  // 잘림이 이 요소에 미치는지: absolute·fixed 로 기준 상자가 잘림 상자 바깥이면 잘리지 않고 보임
+  const isContainingBlock = (e) => { const ce = cs(e); return ce.position !== 'static' || (ce.transform && ce.transform !== 'none'); };
+  const escapesClip = (el, clipper) => {
+    let e = el;
+    while (e && e !== clipper) {
+      const p = cs(e).position;
+      if (p === 'fixed') return true;
+      if (p === 'absolute') {
+        // 기준 상자: 가장 가까운 위치 지정(또는 transform) 조상. 잘림 상자 바깥(또는 없음 = 문서)이면 잘리지 않음
+        let cb = e.parentElement;
+        while (cb && !isContainingBlock(cb)) cb = cb.parentElement;
+        if (!cb || !(cb === clipper || clipper.contains(cb))) return true;
+        e = cb;
+        continue;
+      }
+      e = e.parentElement;
+    }
+    return false;
   };
   const FAR_RIGHT = Math.max(vw, 1280) + 1000;
   const offRect = (r) => (r[0] + r[2] <= 0 || r[1] + r[3] <= 0 || r[0] >= docW || r[1] >= docH || r[0] >= FAR_RIGHT);
@@ -383,6 +476,12 @@
     // 투명도
     const op = opacityOrigin(el);
     if (op) hide.push(['TRANSPARENT', 'opacity:' + cs(op).opacity + ((cs(op).filter || '').includes('opacity') ? ';filter:' + cs(op).filter : ''), op]);
+    else if (!dn) {
+      const so = stackedOpacityOrigin(el);
+      if (so) hide.push(['TRANSPARENT', 'opacity(겹침) ' + so[1].toFixed(3), so[0]]);
+    }
+    const mo = dn ? null : maskOrigin(el);
+    if (mo) hide.push(['TRANSPARENT', 'mask-image:' + (cs(mo).maskImage || cs(mo).webkitMaskImage), mo]);
     // visibility:hidden (레이아웃은 남기고 시각적으로만 숨김 → 기본은 투명 텍스트로 분류, 설정으로 변경 가능)
     if (c.visibility === 'hidden' || c.visibility === 'collapse') {
       const vo = runTop(el, 'visibility', c.visibility);
@@ -451,10 +550,22 @@
         }
       }
     }
-    // 잘림(0~1px 상자, clip, scale(0))
+    // 잘림(0~1px 상자, clip, scale(0)) - 0~1px 상자의 overflow 잘림은 absolute·fixed 로 벗어난 요소에는 해당 없음
     if (!dn) {
-      const co = clipOrigin(el);
+      let co = clipOrigin(el);
+      while (co && co[1].includes('overflow') && escapesClip(el, co[0])) co = clipOrigin(co[0].parentElement);
       if (co) hide.push(['OFFSCREEN', co[1], co[0]]);
+      else if (!svgText) {
+        // 변형으로 그리는 크기가 0 (scale:0, rotateY(90deg), matrix3d 등 - 배치 크기는 남아 있음)
+        const cl = collapseOrigin(el);
+        if (cl) {
+          const cc = cs(cl);
+          const parts = [];
+          if (cc.transform && cc.transform !== 'none') parts.push('transform:' + cc.transform);
+          for (const k of ['scale', 'rotate']) if (cc[k] && cc[k] !== 'none') parts.push(k + ':' + cc[k]);
+          hide.push(['OFFSCREEN', parts.length ? parts.join(';') : 'rendered size 0', cl]);
+        }
+      }
     }
     // 닫힌 <details> 의 내용
     if (!dn && el.closest) {
@@ -469,6 +580,16 @@
     let rects = null;
     if (!dn) {
       rects = textRects(el);
+      // 글자가 아주 작게 그려짐 (zoom:0.01, scale(0.02) 등으로 높이 1.5px 미만) - 글자 크기 규칙으로 못 잡은 경우
+      if (!svgText && rects.length && !hide.some((h) => h[0] === 'OFFSCREEN') && !(fs <= 1)
+          && rects.every((r) => r[3] < 1.5)) {
+        let to = el;
+        for (let a = el; a && a.nodeType === 1 && a !== root && a !== body; a = a.parentElement) {
+          const ca = cs(a);
+          if ((ca.zoom && parseFloat(ca.zoom) < 0.5) || (ca.transform && ca.transform !== 'none') || (ca.scale && ca.scale !== 'none')) { to = a; break; }
+        }
+        hide.push(['OFFSCREEN', 'rendered text height ' + Math.max(...rects.map((r) => r[3])).toFixed(2) + 'px', to]);
+      }
       // 좌표상 문서 안이지만 아주 먼 곳(아래 5000px 이상 / 오른쪽 3000px 이상)에 선언값으로 밀어낸 경우
       const farRect = rects.length && rects.every((r) => r[1] >= 5000 || r[0] >= 3000);
       const far = farRect ? farPositioned(el) : null;
@@ -513,6 +634,7 @@
           const ra = rectOf(a);
           if (ra[2] <= 0 && ra[3] <= 0) continue;
           const outside = (r) => (r[0] + r[2] <= ra[0] || r[0] >= ra[0] + ra[2] || r[1] + r[3] <= ra[1] || r[1] >= ra[1] + ra[3]);
+          if (escapesClip(el, a)) continue;
           if (rects.every(outside)) {
             let origin = el;
             for (let b = el.parentElement; b && b !== a; b = b.parentElement) { if (outside(rectOf(b))) origin = b; else break; }

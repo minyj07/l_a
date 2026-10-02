@@ -54,7 +54,39 @@ _HOMOGLYPHS = {
     "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o",
     "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w", "γ": "y",
 }
+# 체로키·리수 문자 중 라틴 대문자와 똑같이 생긴 것 (유니코드 TR39 혼동 문자 기준, 소문자화한 형태도 포함)
+_LATIN_LIKE_UPPER = {
+    "Ꭺ": "a", "Ᏼ": "b", "Ꮯ": "c", "Ꭰ": "d", "Ꭼ": "e", "Ꮐ": "g", "Ꮋ": "h", "Ꭻ": "j", "Ꮶ": "k", "Ꮮ": "l",
+    "Ꮇ": "m", "Ꮲ": "p", "Ꭱ": "r", "Ꮢ": "r", "Ꮪ": "s", "Ꮥ": "s", "Ꭲ": "t", "Ꮩ": "v", "Ꮃ": "w", "Ꮤ": "w",
+    "Ꭹ": "y", "Ꮍ": "y", "Ꮓ": "z",
+    "ꓮ": "a", "ꓐ": "b", "ꓚ": "c", "ꓓ": "d", "ꓰ": "e", "ꓝ": "f", "ꓖ": "g", "ꓧ": "h", "ꓲ": "i", "ꓙ": "j",
+    "ꓗ": "k", "ꓡ": "l", "ꓟ": "m", "ꓠ": "n", "ꓳ": "o", "ꓑ": "p", "ꓣ": "r", "ꓢ": "s", "ꓔ": "t", "ꓴ": "u",
+    "ꓦ": "v", "ꓪ": "w", "ꓫ": "x", "ꓬ": "y", "ꓜ": "z",
+}
+for _k, _v in _LATIN_LIKE_UPPER.items():
+    _HOMOGLYPHS[_k] = _v
+    _HOMOGLYPHS[_k.lower()] = _v   # 체로키 대문자는 소문자화하면 다른 코드값이 됨
+
+
+def _accent_table() -> dict[int, str]:
+    """악센트 붙은 라틴 문자 → 기본 문자 (é → e, Ǻ → a). 분해되지 않는 ø·đ·ł·ı 도 포함."""
+    out: dict[int, str] = {}
+    for start, end in ((0x00C0, 0x024F), (0x1E00, 0x1EFF)):
+        for cp in range(start, end + 1):
+            ch = chr(cp)
+            d = unicodedata.normalize("NFD", ch)
+            if len(d) > 1 and d[0].isascii() and d[0].isalpha() and all(unicodedata.category(x) == "Mn" for x in d[1:]):
+                out[cp] = d[0].lower()
+    for ch, base in {"ø": "o", "Ø": "o", "đ": "d", "Đ": "d", "ł": "l", "Ł": "l", "ı": "i", "ħ": "h", "ŧ": "t"}.items():
+        out[ord(ch)] = base
+    for cp in range(0x0300, 0x0370):   # 남은 결합 악센트 기호
+        out[cp] = None  # type: ignore[assignment]
+    return out
+
+
+ACCENTED = {cp for cp, v in _accent_table().items() if v}
 _HOMOGLYPH_TABLE = {ord(k): v for k, v in _HOMOGLYPHS.items()}
+_HOMOGLYPH_TABLE.update(_accent_table())
 
 # leet → 라틴 (영문 키워드 매칭 전용 변형에서만 사용)
 _LEET_TABLE = str.maketrans({
@@ -105,7 +137,7 @@ def normalize(text: str) -> str:
 
     - 보이지 않는 문자 제거
     - NFKC (전각→반각, 원문자→숫자 등). 단 한글 호환 자모는 보존
-    - 소문자화, 동형 이의자 치환
+    - 소문자화, 동형 이의자 치환 (키릴·그리스·체로키·리수 문자, 악센트 붙은 라틴 문자 é → e)
     - 공백 정리
     """
     if not text:

@@ -39,8 +39,30 @@ _JS_URL_RES = [
 ]
 
 
+# 세션 ID (쿠키를 못 쓸 때 서버가 주소에 붙이는 값): /list.do;jsessionid=8F3A…?id=1, ?PHPSESSID=…
+# 같은 페이지가 여러 주소로 갈라지고, 결과 url 이 정답의 주소와 달라지므로 떼어 냄
+_SESSION_PATH_RE = re.compile(r";(?:jsessionid|phpsessid|sessionid)=[^/?#;]*", re.I)
+_SESSION_PARAMS = {"jsessionid", "phpsessid", "sessionid", "aspsessionid", "cfid", "cftoken"}
+
+
+def strip_session(url: str) -> str:
+    """주소에서 세션 ID 를 뗌 (;jsessionid=…, ?PHPSESSID=…)."""
+    if not url or ("sess" not in url.lower() and "cfid" not in url.lower()):
+        return url
+    parts = urlsplit(url)
+    path = _SESSION_PATH_RE.sub("", parts.path)
+    query = parts.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        kept = [(k, v) for k, v in pairs if k.lower() not in _SESSION_PARAMS]
+        if len(kept) != len(pairs):
+            query = urlencode(kept, doseq=True)
+    return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
 def strip_fragment(url: str) -> str:
-    parts = urlsplit(url.strip())
+    """# 이하와 세션 ID 를 뗀 주소."""
+    parts = urlsplit(strip_session(url.strip()))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
 
 
@@ -59,7 +81,7 @@ def compare_key(url: str) -> str:
     """두 URL 이 '같은 페이지'인지 비교하기 위한 키 (모집요강 규칙)."""
     if not url:
         return ""
-    parts = urlsplit(url.strip())
+    parts = urlsplit(strip_session(url.strip()))
     host = _host_port(parts)
     path = unquote(parts.path or "")
     path = re.sub(r"/+$", "", path)
@@ -213,7 +235,7 @@ def alias_key(url: str) -> str:
     """같은 페이지를 가리키는 다른 주소(목록 상태 쿼리, index 파일)를 하나로 묶는 키."""
     if not url:
         return ""
-    parts = urlsplit(url.strip())
+    parts = urlsplit(strip_session(url.strip()))
     host = _host_port(parts)
     path = _INDEX_RE.sub("/", unquote(parts.path or ""))
     path = re.sub(r"/+$", "", path)

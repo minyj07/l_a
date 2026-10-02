@@ -111,10 +111,13 @@ def test_static_bench_and_scoring_cache(server, tmp_path, monkeypatch):
 
     cfg = _cfg(engine="static")
     cache: dict = {}
-    res = run_bench(cfg, ["css", "gov", "clean"], server=server, cache=cache, out_root=tmp_path)
+    res = run_bench(cfg, ["css", "text", "gov", "clean"], server=server, cache=cache, out_root=tmp_path)
     css = res.site("css")
     assert css.answers == len(bench.get_site("css").answers)
-    assert css.tp >= css.answers - 2 and css.fp <= 1, (css.misses, css.false_positives)
+    # 정적 분석도 CSS 변형(변수·옛 표현 속성·scale·translateX 등)을 모두 찾음
+    assert css.tp == css.answers and css.fp == 0, (css.misses, css.false_positives)
+    text = res.site("text")
+    assert text.tp == text.answers and text.fp == 0, (text.misses, text.false_positives)
     # 누리시청: 목록에서 링크가 끊기고 사이트맵(sitemap.xml)에만 있는 옛 글까지
     gov = res.site("gov")
     assert gov.tp == gov.answers and gov.fp == 0, (gov.misses, gov.false_positives)
