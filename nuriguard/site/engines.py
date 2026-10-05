@@ -333,7 +333,8 @@ class BrowserEngine:
         """분석이 끝난 뒤 스크립트 링크를 눌러 숨은 이동 주소를 찾음 (결과에 영향 없도록 마지막에 실행)."""
         from .browser import discover_js_links
 
-        snap.discovered = await discover_js_links(handle["page"], self.config, self.clicked)
+        # (페이지를 열 때 뜬 팝업 창 주소는 스냅숏을 만들 때 이미 들어 있음)
+        snap.discovered = list(snap.discovered or []) + await discover_js_links(handle["page"], self.config, self.clicked)
 
     def detach(self, snap: PageSnapshot) -> None:
         from .browser import release_frames

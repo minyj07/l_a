@@ -59,7 +59,7 @@ def test_ad_text_is_limited_to_guide_examples():
     from nuriguard.site.bench import phrases as P
 
     bases = {compose_jamo(normalize(t)) for t in P.PLAIN}
-    for v in list(P.JAMO_VARIANTS.values()) + list(P.HOMOGLYPH_VARIANTS.values()) + list(P.MIXED.values()):
+    for v in list(P.JAMO_VARIANTS.values()) + list(P.HOMOGLYPH_VARIANTS.values()) + list(P.MIXED.values()) + [P.FILLER]:
         n = compose_jamo(normalize(v))
         assert any(n == b or n.replace(" ", "") == b.replace(" ", "") for b in bases) or "벤트" in n, v
     # 초성 줄임말: 예시 문구의 한 단어를 초성만 남긴 것
@@ -184,19 +184,20 @@ class _NoShutdown:
 # ---------------------------------------------------------------------------
 @pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
 def test_browser_bench_script_links_and_late_text(server, tmp_path):
-    """javascript: 링크·onclick 쪽 번호만 있는 게시판, AJAX 댓글·'더보기', 로딩 0.4초 뒤 끼워 넣는 문구, 정상 사이트 오탐 0."""
+    """javascript: 링크·onclick 쪽 번호만 있는 게시판, 폼을 POST 로 보내 여는 자료실 글, AJAX 댓글·'더보기',
+    로딩 0.4초 뒤 끼워 넣는 문구, 정상 사이트 오탐 0."""
     from nuriguard.site.tuning import run_bench
 
     res = run_bench(_cfg(engine="browser"), ["egov", "clean"], server=server, out_root=tmp_path)
     egov = res.site("egov")
-    assert egov.tp == egov.answers == 6, (egov.misses, egov.false_positives)
+    assert egov.tp == egov.answers == 7, (egov.misses, egov.false_positives)
     assert egov.fp == 0 and egov.pages >= 55
     assert res.site("clean").fp == 0, res.site("clean").false_positives
 
 
 @pytest.mark.skipif(not BROWSER, reason="브라우저(Chromium/Edge) 없음")
 def test_browser_bench_infinite_scroll_and_replies(server, tmp_path):
-    """무한 스크롤로 두 번째에 불러오는 글(동시에 여러 탭으로 점검), 여러 쪽 AJAX 댓글·답글."""
+    """무한 스크롤로 두 번째에 불러오는 글(동시에 여러 탭으로 점검), 상자 안을 두 번 스크롤해야 나오는 한마디, 여러 쪽 AJAX 댓글·답글."""
     from nuriguard.site.tuning import run_bench
 
     res = run_bench(_cfg(engine="browser"), ["community"], server=server, out_root=tmp_path)

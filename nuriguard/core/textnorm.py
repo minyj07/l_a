@@ -108,6 +108,10 @@ _JONGSEONG = [
     "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
 ]
 _CHO_INDEX = {c: i for i, c in enumerate(_CHOSEONG)}
+# 조합형(첫가끝) 자모 → 호환 자모. NFKC 뒤에도 남은(음절로 합쳐지지 않은) 것만 바꿈 (ᄏ ᅡ ᄌ ᅵ → ㅋ ㅏ ㅈ ㅣ)
+_CONJOINING_TO_COMPAT = {0x1100 + i: c for i, c in enumerate(_CHOSEONG)}
+_CONJOINING_TO_COMPAT.update({0x1161 + i: c for i, c in enumerate(_JUNGSEONG)})
+_CONJOINING_TO_COMPAT.update({0x11A8 + i: c for i, c in enumerate(_JONGSEONG[1:])})
 _JUNG_INDEX = {c: i for i, c in enumerate(_JUNGSEONG)}
 _JONG_INDEX = {c: i for i, c in enumerate(_JONGSEONG) if c}
 # 자음 자모 바로 뒤에서만 모음으로 해석하는 유사 문자
@@ -136,7 +140,7 @@ def normalize(text: str) -> str:
     """탐지용 기본 정규화.
 
     - 보이지 않는 문자 제거
-    - NFKC (전각→반각, 원문자→숫자 등). 단 한글 호환 자모는 보존
+    - NFKC (전각→반각, 원문자→숫자 등). 단 한글 호환 자모는 보존하고, 음절로 합쳐지지 않은 조합형 자모는 호환 자모로
     - 소문자화, 동형 이의자 치환 (키릴·그리스·체로키·리수 문자, 악센트 붙은 라틴 문자 é → e)
     - 공백 정리
     """
@@ -146,6 +150,7 @@ def normalize(text: str) -> str:
     t = t.translate(_JAMO_PROTECT)
     t = unicodedata.normalize("NFKC", t)
     t = t.translate(_JAMO_RESTORE)
+    t = t.translate(_CONJOINING_TO_COMPAT)
     t = t.lower().translate(_HOMOGLYPH_TABLE)
     t = _WS_RE.sub(" ", t)
     t = _MULTI_NL_RE.sub("\n\n", t)

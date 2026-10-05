@@ -37,6 +37,8 @@ _LEET_WORD_RE = re.compile(r"(?i)\b[a-z]*[a-z][0-9@$][a-z0-9@$]*[a-z][a-z0-9]*\b
 
 # 보이지 않는 문자
 ZERO_WIDTH = "​‌‍⁠⁡⁢⁣⁤﻿­᠎͏"
+# 한글 채움 문자: 빈칸처럼 그려지지만 글자로 취급돼 공백 필터를 피함 (카ㅤ지ㅤ노)
+ZERO_WIDTH += "ㅤﾠᅟᅠ"
 _ZW_RE = re.compile("[" + ZERO_WIDTH + "]")
 _BIDI_RE = re.compile(r"[‪-‮⁦-⁩‎‏]")
 

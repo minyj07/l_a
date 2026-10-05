@@ -33,6 +33,14 @@ class BenchHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
 
+    def do_POST(self) -> None:  # noqa: N802
+        """폼을 POST 로 보낸 요청: 폼 값을 쿼리에 합쳐 GET 과 같은 페이지를 돌려줌 (전자정부 게시판처럼 둘 다 받음)."""
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode("utf-8", errors="replace") if n > 0 else ""
+        if body and "x-www-form-urlencoded" in (self.headers.get("Content-Type") or ""):
+            self.path += ("&" if "?" in self.path else "?") + body
+        self.do_GET()
+
     def do_GET(self) -> None:  # noqa: N802
         srv: BenchServer = self.server  # type: ignore[assignment]
         parts = urlsplit(self.path)
