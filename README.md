@@ -211,6 +211,13 @@ def detect(text, rec):
 
 ## 명령줄(CLI)
 
+설치본의 `nuriguard-cli.exe` 는 **터미널에서 명령을 붙여** 실행하는 프로그램입니다 (설치 폴더는 PATH 에 추가되지 않음).
+
+- 시작 메뉴의 **NuriGuard 명령줄 (nuriguard-cli)** 을 열면 설치 폴더에서 명령 프롬프트가 열립니다 → `nuriguard-cli audit https://…`
+- 직접 열 때: PowerShell 에서 `cd $env:LOCALAPPDATA\Programs\NuriGuard` (포터블은 압축을 푼 폴더) 뒤 `.\nuriguard-cli audit https://…`
+- 탐색기에서 `nuriguard-cli.exe` 를 두 번 누르면 도움말과 함께 `nuriguard-cli>` 입력줄이 나오며, 명령을 입력해 실행할 수 있습니다
+  (v0.3.4 이전에는 도움말만 찍고 창이 바로 닫혔습니다)
+
 ```text
 nuriguard-cli audit <진입URL> [--out 폴더] [--mode fast|balanced|thorough] [--engine auto|browser|static]
                     [--channel msedge|chrome] [--budget 초] [--max-pages N] [--no-llm] [--no-deferred]

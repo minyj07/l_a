@@ -60,6 +60,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\NuriGuard.exe"
 Name: "{autoprograms}\NuriGuard 사용 설명서"; Filename: "{app}\README.html"
+; 명령줄 도구: 설치 폴더가 PATH 에 없으므로 설치 폴더에서 명령 프롬프트를 열어 줌 (nuriguard-cli audit https://… 바로 실행 가능)
+Name: "{autoprograms}\NuriGuard 명령줄 (nuriguard-cli)"; Filename: "{cmd}"; Parameters: "/k cd /d ""{app}"" && nuriguard-cli --help"; WorkingDir: "{app}"; IconFilename: "{app}\nuriguard-cli.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\NuriGuard.exe"; Tasks: desktopicon
 
 [Run]
