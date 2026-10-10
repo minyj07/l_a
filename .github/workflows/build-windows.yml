@@ -101,8 +101,10 @@ jobs:
 
       - name: 단위 테스트 (Windows)
         shell: pwsh
+        timeout-minutes: 25   # 평소 5분 안팎. 브라우저 테스트가 멈추면 작업 제한(120분)까지 기다리지 않고 실패로 기록
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUNBUFFERED: "1"   # 진행 표시(점)를 바로 기록해 어느 테스트에서 멈췄는지 보이게
         run: |
           # 동봉용 sLLM 모델(1GB)이 받아져 있어도 테스트는 PR 빌드와 같은 조건(OCR 모델만)으로 실행
           New-Item -ItemType Directory -Force test_models | Out-Null

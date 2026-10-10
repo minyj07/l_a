@@ -976,11 +976,17 @@ async def page_challenge(page: Any, resp: Any) -> str:
     return challenge.detect(resp.status, headers, title, body)
 
 
-async def challenge_state(page: Any) -> dict[str, Any] | None:
+async def bounded(coro: Any, seconds: float, default: Any = None) -> Any:
+    """브라우저 호출을 seconds 안에 끝내지 못하면 default (창이 보이는 브라우저의 탭이 잠들거나 응답이 없을 때 영원히 기다리지 않음)."""
     try:
-        return await page.evaluate(challenge.STATE_JS)
-    except Exception:  # 이동 중
-        return None
+        return await asyncio.wait_for(coro, timeout=seconds)
+    except (asyncio.TimeoutError, Exception):
+        return default
+
+
+async def challenge_state(page: Any) -> dict[str, Any] | None:
+    # 확인 화면 상태 읽기: 페이지가 이동 중이거나(예외) 응답이 없으면(시간 초과) None → '아직 확인 화면' 으로 보고 계속 기다림
+    return await bounded(page.evaluate(challenge.STATE_JS), 10.0)
 
 
 async def wait_challenge(page: Any, seconds: float, stop: Callable[[], bool] | None = None, poll: float = 0.5) -> bool:
