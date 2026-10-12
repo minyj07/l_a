@@ -160,7 +160,7 @@ nuriguard-cli testsite --port 8765                                # 내장 테�
 
 ### 벤치마크 사이트 8종과 추천 설정 찾기
 
-![검증 - 추천 설정 찾기 화면](docs/images/validate.png)
+![검증 - 벤치마크 채점 결과 화면](docs/images/validate.png)
 
 **검증 → 사이트 점검 · 추천 설정** 화면(또는 `nuriguard-cli bench` / `tune`)에서 형태가 서로 다른 벤치마크 사이트 8종
 (정답 144건: 사이트맵에만 있는 옛 글·팝업 창이 있는 기관 누리집, `javascript:` 링크·세션 ID 주소·POST 로만 여는 자료실이 있는 전자정부 게시판,
