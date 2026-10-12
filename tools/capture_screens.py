@@ -293,7 +293,7 @@ def run(args: argparse.Namespace) -> int:
     # ── 1. 사이트 점검 ─────────────────────────────────────────────
     cap.section = "1. 사이트 점검"
     print(cap.section, flush=True)
-    cap.snap("사이트 점검 - 대기", "처음 실행했을 때 화면")
+    cap.snap("사이트 점검 - 첫 화면", "처음 실행했을 때 화면 (큰 문구 + 가운데 주소 캡슐, 천천히 도는 배경)")
     cap.step("주소 필요", lambda: cap.trigger(at.btn_start.click, "대화상자 - 주소 필요 (안내)",
                                                "주소 없이 [탐지 시작]을 누른 경우 (QMessageBox 안내)"))
 
@@ -317,6 +317,8 @@ def run(args: argparse.Namespace) -> int:
 
     def test_audit() -> None:
         at.start(test_base + "/", score_with={"answers": "test", "base": test_base})
+        cap.pump(0.35)
+        cap.snap("사이트 점검 - 화면 전환 중", "주소 캡슐이 위로 올라가 넓은 판으로 바뀌고 결과 구역이 아래에서 올라오는 중간 모습")
         cap.wait(lambda: len(at.model.rows) >= 4, 120, "검출 4건")
         cap.snap("사이트 점검 - 탐지 중", "점검 진행 중 (진행 막대·경과 시간·실시간 검출 수)")
         at.challenge_banner.waiting(EXAMPLE_CHALLENGE_URL, 287)
@@ -337,7 +339,7 @@ def run(args: argparse.Namespace) -> int:
         return out_rows
 
     def results() -> None:
-        at.inner.setCurrentWidget(at.table)
+        at.show_list("results")
         at.table.setFocus()
         at.table.selectRow(0)
         cap.snap("사이트 점검 - 결과와 상세", "점검이 끝난 뒤 첫 항목을 고른 화면 (오른쪽: 근거 원문·위치·판단 근거)")
@@ -358,14 +360,15 @@ def run(args: argparse.Namespace) -> int:
     cap.step("카드 필터", card_filter)
 
     def inner_tabs() -> None:
-        at.inner.setCurrentWidget(at.extra_table)
-        at.extra_table.selectRow(0)
-        cap.snap("사이트 점검 - 추가 유형 탭", "result_extra.json 에 들어가는 추가 유형 목록")
-        at.inner.setCurrentWidget(at.pages_table)
-        cap.snap("사이트 점검 - 점검한 페이지 탭", "방문한 페이지 목록")
-        at.inner.setCurrentWidget(at.history)
+        at.filter_tech.setCurrentIndex(max(0, at.filter_tech.findData("ETC")))
+        at.table.selectRow(0)
+        cap.snap("사이트 점검 - 추가 유형만 보기", "유형 거르기에서 '추가 유형'을 고른 화면 (result_extra.json 항목)")
+        at.filter_tech.setCurrentIndex(0)
+        at.show_list("pages")
+        cap.snap("사이트 점검 - 점검한 페이지 탭", "방문한 페이지 목록 (깊이·검출 수·비고)")
+        at.show_list("history")
         cap.snap("사이트 점검 - 점검 이력 탭", "지난 점검 목록 (두 번 누르면 다시 불러옴)")
-        at.inner.setCurrentWidget(at.table)
+        at.show_list("results")
     cap.step("안쪽 탭", inner_tabs)
 
     def menus() -> None:
@@ -421,12 +424,20 @@ def run(args: argparse.Namespace) -> int:
     cap.step("사이드바", sidebar)
 
     def small() -> None:
-        win.resize(1100, 700)
+        win.resize(1180, 720)
         at.table.selectRow(0)
-        cap.snap("사이트 점검 - 가장 작은 창 (1100x700)", "창을 최소 크기로 줄였을 때")
+        cap.snap("사이트 점검 - 가장 작은 창 (1180x720)", "창을 최소 크기로 줄였을 때")
         win.resize(args.width, args.height)
         cap.pump(0.4)
     cap.step("작은 창", small)
+
+    def home_again() -> None:
+        at.go_home()
+        cap.pump(0.35)
+        cap.snap("사이트 점검 - 첫 화면으로 돌아가는 중", "[×] 를 누르면 결과 구역이 내려가고 캡슐이 가운데로 돌아감")
+        cap.pump(1.2)
+        cap.snap("사이트 점검 - 첫 화면 (결과 지운 뒤)", "[×] 로 결과를 지운 첫 화면")
+    cap.step("첫 화면으로", home_again)
 
     # ── 2. 페이지·파일 검사 ────────────────────────────────────────
     cap.section = "2. 페이지·파일 검사"
