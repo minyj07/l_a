@@ -69,6 +69,9 @@ def _slim(toc):
     out = []
     for entry in toc:
         name = os.path.basename(entry[0]).lower()
+        if name == "qtbase_ko.qm":  # 대화상자 단추(확인/예/아니요) 한국어 표시용
+            out.append(entry)
+            continue
         if any(name.startswith(d.lower()) for d in drop) or "/translations/" in entry[0].replace("\\", "/").lower():
             continue
         out.append(entry)

@@ -32,8 +32,9 @@
   const docW = Math.max(root.scrollWidth || 0, body ? body.scrollWidth : 0, vw);
   const docH = Math.max(root.scrollHeight || 0, body ? body.scrollHeight : 0, vh);
   // svg 는 들어가서 <text> 를 분석하고, 그려지지 않는 SVG 요소(제목·설명·정의·기호·그라데이션 등)만 건너뜀
-  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'math', 'canvas',
-    'object', 'embed', 'iframe', 'frame', 'frameset', 'audio', 'video', 'source', 'track', 'param',
+  // (canvas·video·audio 안의 대체 내용은 분석해서 '그려지지 않음'으로 판정)
+  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'head', 'math',
+    'object', 'embed', 'iframe', 'frame', 'frameset', 'source', 'track', 'param',
     'title', 'desc', 'metadata', 'defs', 'symbol', 'clipPath', 'clippath', 'mask', 'pattern', 'marker',
     'linearGradient', 'lineargradient', 'radialGradient', 'radialgradient', 'filter']);
   const isSvgEl = (el) => typeof SVGElement !== 'undefined' && el instanceof SVGElement;
@@ -196,12 +197,55 @@
       let a = m[4] === undefined ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
       return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), a];
     }
-    m = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/);
-    if (m) {
-      let a = m[4] === undefined ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
-      return [parseFloat(m[1]) * 255, parseFloat(m[2]) * 255, parseFloat(m[3]) * 255, a];
+    m = s.match(/^(lab|lch|oklab|oklch|color)\(\s*([^()]*)\)$/);
+    return m ? modernColor(m[1], m[2]) : null;
+  };
+  // lab()·lch()·oklab()·oklch()·color(srgb|display-p3|…) → sRGB (계산값이 이 형식으로 나오는 최신 색 표기, 범위 밖은 자름)
+  const mul3 = (m, v) => m.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const XYZ65_LIN = [[3.2409699419045226, -1.537383177570094, -0.4986107602930034], [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559], [0.05563007969699366, -0.20397695888897652, 1.0569715142428786]];
+  const D50_D65 = [[0.9554734527042182, -0.023098536874261423, 0.0632593086610217], [-0.028369706963208136, 1.0099954580058226, 0.021041398966943008], [0.012314001688319899, -0.020507696433477912, 1.3303659366080753]];
+  const P3_XYZ65 = [[0.4865709486482162, 0.26566769316909306, 0.1982172852343625], [0.2289745640697488, 0.6917385218365064, 0.079286914093745], [0, 0.04511338185890264, 1.043944368900976]];
+  const encode = (lin) => lin.map((x) => { const a = Math.abs(x); const y = a <= 0.0031308 ? 12.92 * a : 1.055 * Math.pow(a, 1 / 2.4) - 0.055; return 255 * Math.min(1, Math.max(0, x < 0 ? -y : y)); });
+  const decode = (c) => { const a = Math.abs(c); const y = a <= 0.04045 ? a / 12.92 : Math.pow((a + 0.055) / 1.055, 2.4); return c < 0 ? -y : y; };
+  const modernColor = (fn, body) => {
+    const [main, alphaS] = body.split('/');
+    let toks = main.trim().split(/\s+/);
+    let space = '';
+    if (fn === 'color') { space = toks[0]; toks = toks.slice(1); }
+    if (toks.length !== 3) return null;
+    const num = (t, pct) => {
+      t = (t || '').trim();
+      if (t === 'none') return 0;
+      if (t.endsWith('%')) return parseFloat(t) / 100 * pct;
+      const u = t.match(/^(-?[\d.e+-]+)(deg|grad|rad|turn)$/);
+      if (u) return parseFloat(u[1]) * ({ deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 })[u[2]];
+      return parseFloat(t);
+    };
+    const alpha = alphaS === undefined ? 1 : num(alphaS, 1);
+    let rgb;
+    if (fn === 'lab' || fn === 'lch') {
+      const L = num(toks[0], 100);
+      let a, b;
+      if (fn === 'lab') { a = num(toks[1], 125); b = num(toks[2], 125); } else { const C = num(toks[1], 150), h = num(toks[2], 1) * Math.PI / 180; a = C * Math.cos(h); b = C * Math.sin(h); }
+      const k = 24389 / 27, e = 216 / 24389, fy = (L + 16) / 116, fx = fy + a / 500, fz = fy - b / 200;
+      const xr = fx ** 3 > e ? fx ** 3 : (116 * fx - 16) / k, yr = L > k * e ? fy ** 3 : L / k, zr = fz ** 3 > e ? fz ** 3 : (116 * fz - 16) / k;
+      rgb = encode(mul3(XYZ65_LIN, mul3(D50_D65, [xr * 0.3457 / 0.3585, yr, zr * (1 - 0.3457 - 0.3585) / 0.3585])));
+    } else if (fn === 'oklab' || fn === 'oklch') {
+      const L = num(toks[0], 1);
+      let a, b;
+      if (fn === 'oklab') { a = num(toks[1], 0.4); b = num(toks[2], 0.4); } else { const C = num(toks[1], 0.4), h = num(toks[2], 1) * Math.PI / 180; a = C * Math.cos(h); b = C * Math.sin(h); }
+      const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s2 = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+      rgb = encode([4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s2, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s2, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s2]);
+    } else {
+      const v = toks.map((t) => num(t, 1));
+      if (space === 'srgb-linear') rgb = encode(v);
+      else if (space === 'display-p3') rgb = encode(mul3(XYZ65_LIN, mul3(P3_XYZ65, v.map(decode))));
+      else if (space === 'xyz' || space === 'xyz-d65') rgb = encode(mul3(XYZ65_LIN, v));
+      else if (space === 'xyz-d50') rgb = encode(mul3(XYZ65_LIN, mul3(D50_D65, v)));
+      else rgb = v.map((x) => 255 * Math.min(1, Math.max(0, x)));   // srgb (그 밖의 색 공간은 sRGB 로 어림)
     }
-    return null;
+    if (rgb.some((x) => isNaN(x)) || isNaN(alpha)) return null;
+    return [rgb[0], rgb[1], rgb[2], Math.min(1, Math.max(0, alpha))];
   };
   const over = (fg, bg) => {
     const a = fg[3] + bg[3] * (1 - fg[3]);
@@ -216,7 +260,7 @@
   // 그라데이션의 색 목록 (url() 이미지가 섞였으면 null)
   const gradientColors = (img) => {
     if (!img || img === 'none' || /url\(/i.test(img) || !/gradient\(/i.test(img)) return null;
-    const cols = (img.match(/rgba?\([^)]*\)|color\(srgb[^)]*\)|transparent/g) || []).map(parseColor).filter(Boolean);
+    const cols = (img.match(/(?:rgba?|lab|lch|oklab|oklch|color)\([^)]*\)|transparent/g) || []).map(parseColor).filter(Boolean);
     return cols.length ? cols : null;
   };
   const solidGradient = (img) => {
@@ -393,6 +437,19 @@
   };
   const FAR_RIGHT = Math.max(vw, 1280) + 1000;
   const offRect = (r) => (r[0] + r[2] <= 0 || r[1] + r[3] <= 0 || r[0] >= docW || r[1] >= docH || r[0] >= FAR_RIGHT);
+  // 화면(뷰포트)에 고정된 요소: 가장 가까운 position:fixed 조상(또는 자신). 그 위에 transform·filter·contain 이 있으면
+  // fixed 의 기준이 그 요소가 되어 화면에 고정되지 않으므로 제외
+  const viewportFixed = (el) => {
+    let fx = null;
+    for (let a = el; a && a.nodeType === 1 && a !== root; a = a.parentElement) {
+      const ca = cs(a);
+      if (fx) {
+        if ((ca.transform && ca.transform !== 'none') || (ca.filter && ca.filter !== 'none') || (ca.perspective && ca.perspective !== 'none')
+            || /paint|layout|strict|content/.test(ca.contain || '') || /transform|filter/.test(ca.willChange || '')) return null;
+      } else if (ca.position === 'fixed') fx = a;
+    }
+    return fx;
+  };
   // 위치 지정 요소의 선언값이 극단적으로 먼 경우 (예: top:99999px, bottom:-9999px) - 스크롤 영역에 포함돼 좌표로는 못 잡는 경우 대비
   const farMap = new Map();
   const farPositioned = (el) => {
@@ -462,6 +519,20 @@
     return { c: over([f[0], f[1], f[2], a], base.c), unknown: false, origin: under };
   };
 
+  // 이보다 작은 글자(높이)는 읽을 수 없음 (px)
+  const TINY_PX = 3;
+  // 조상(또는 자신)이 background-clip:text 로 배경(그라데이션·색)을 글자 모양으로 그리는지
+  const clipTextBg = (el) => {
+    for (let a = el; a && a.nodeType === 1 && a !== root; a = a.parentElement) {
+      const ca = cs(a);
+      if (ca.webkitBackgroundClip === 'text' || ca.backgroundClip === 'text') {
+        const bc = parseColor(ca.backgroundColor);
+        return !!((ca.backgroundImage && ca.backgroundImage !== 'none') || (bc && bc[3] > 0.1));
+      }
+    }
+    return false;
+  };
+
   const analyzeHiding = (el) => {
     const hide = [];
     const c = cs(el);
@@ -470,9 +541,12 @@
     const cvo = dn ? null : cvOrigin(el);
     if (cvo) hide.push(['OFFSCREEN', 'content-visibility:hidden', cvo]);
     const svgText = isSvgEl(el);
-    // 글자 크기 0~1px
+    // 글자 크기 3px 미만 (0·1px 은 물론 0.1em 처럼 읽을 수 없게 줄인 글자)
     const fs = parseFloat(c.fontSize);
-    if (!isNaN(fs) && fs <= 1) hide.push(['OFFSCREEN', 'font-size:' + c.fontSize, runTop(el, 'fontSize', c.fontSize)]);
+    if (!isNaN(fs) && fs < TINY_PX) hide.push(['OFFSCREEN', 'font-size:' + c.fontSize, runTop(el, 'fontSize', c.fontSize)]);
+    // 자간을 글자 크기의 절반 이상 줄여 글자를 한 자리에 겹쳐 그림 (letter-spacing:-1em)
+    const ls = parseFloat(c.letterSpacing);
+    if (!isNaN(ls) && !isNaN(fs) && fs >= TINY_PX && ls <= -0.5 * fs) hide.push(['OFFSCREEN', 'letter-spacing:' + c.letterSpacing, runTop(el, 'letterSpacing', c.letterSpacing)]);
     // 투명도
     const op = opacityOrigin(el);
     if (op) hide.push(['TRANSPARENT', 'opacity:' + cs(op).opacity + ((cs(op).filter || '').includes('opacity') ? ';filter:' + cs(op).filter : ''), op]);
@@ -530,12 +604,12 @@
     const col = fillSet ? fill : col0;
     const colProp = fillSet ? 'webkitTextFillColor' : 'color';
     const colVal = fillSet ? fillRaw : c.color;
-    const clipText = (c.webkitBackgroundClip === 'text' || c.backgroundClip === 'text');
     const stroke = parseFloat(c.webkitTextStrokeWidth || '0') > 0;
     const shadow = c.textShadow && c.textShadow !== 'none';
-    if (col && col[3] <= 0.1 && !stroke && !shadow && !(fillSet && clipText)) {
+    const clipText = col && col[3] <= 0.9 ? clipTextBg(el) : false;
+    if (col && col[3] <= 0.1 && !stroke && !shadow && !clipText) {
       hide.push(['TRANSPARENT', (fillSet ? '-webkit-text-fill-color:' : 'color:') + colVal, runTop(el, colProp, colVal)]);
-    } else if (col && !(fillSet && clipText)) {
+    } else if (col && !clipText) {
       const bg = effectiveBg(el);
       if (!bg.unknown) {
         const fg = over(col, bg.c);
@@ -575,14 +649,21 @@
         while (o.parentElement && o.parentElement !== det) o = o.parentElement;
         hide.push(['OFFSCREEN', 'details(closed)', o]);
       }
+      // <canvas>·<video>·<audio> 안의 대체 내용 (이 요소를 지원하는 브라우저는 그리지 않음)
+      const fb = el.closest('canvas, video, audio');
+      if (fb && fb !== el) {
+        let o = el;
+        while (o.parentElement && o.parentElement !== fb) o = o.parentElement;
+        hide.push(['OFFSCREEN', 'fallback content (<' + fb.localName + '>)', o]);
+      }
     }
     // 화면(문서) 밖 위치
     let rects = null;
     if (!dn) {
       rects = textRects(el);
       // 글자가 아주 작게 그려짐 (zoom:0.01, scale(0.02) 등으로 높이 1.5px 미만) - 글자 크기 규칙으로 못 잡은 경우
-      if (!svgText && rects.length && !hide.some((h) => h[0] === 'OFFSCREEN') && !(fs <= 1)
-          && rects.every((r) => r[3] < 1.5)) {
+      if (!svgText && rects.length && !hide.some((h) => h[0] === 'OFFSCREEN') && !(fs < TINY_PX)
+          && rects.every((r) => r[3] < TINY_PX)) {
         let to = el;
         for (let a = el; a && a.nodeType === 1 && a !== root && a !== body; a = a.parentElement) {
           const ca = cs(a);
@@ -593,7 +674,18 @@
       // 좌표상 문서 안이지만 아주 먼 곳(아래 5000px 이상 / 오른쪽 3000px 이상)에 선언값으로 밀어낸 경우
       const farRect = rects.length && rects.every((r) => r[1] >= 5000 || r[0] >= 3000);
       const far = farRect ? farPositioned(el) : null;
-      if (rects.length && !rects.every(offRect) && far) {
+      // 화면에 고정된(position:fixed) 요소는 스크롤해도 같은 자리에 있으므로 화면(뷰포트) 밖이면 볼 수 없음 (긴 페이지 포함)
+      const fx = rects.length ? viewportFixed(el) : null;
+      if (fx && rects.every((r) => r[0] + r[2] <= sx || r[1] + r[3] <= sy || r[0] >= sx + vw || r[1] >= sy + vh)) {
+        const cf = cs(fx);
+        const parts = ['position:fixed'];
+        for (const k of ['left', 'top', 'right', 'bottom']) {
+          const v = parseFloat(cf[k]);
+          if (!isNaN(v) && (v <= -100 || (k === 'top' && v >= vh) || (k === 'left' && v >= vw))) parts.push(k + ':' + cf[k]);
+        }
+        if (cf.transform && cf.transform !== 'none') parts.push('transform:' + cf.transform);
+        hide.push(['OFFSCREEN', parts.join(';') + ' (outside viewport)', fx]);
+      } else if (rects.length && !rects.every(offRect) && far) {
         hide.push(['OFFSCREEN', far[1], far[0]]);
       } else if (rects.length && rects.every(offRect)) {
         const own = rectOf(el);

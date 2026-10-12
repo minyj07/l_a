@@ -20,19 +20,23 @@ import lxml.html
 from lxml import etree
 
 from . import challenge
-from .css import (StyleSheets, cascade, compile_selector, contrast, font_size_px, gradient_colors, length_px, over,
-                  parse_color, solid_gradient)
+from .css import (MIN_LOGICAL_PX, StyleSheets, cascade, compile_selector, contrast, font_size_absolute, font_size_px,
+                  gradient_colors, length_px, over, parse_color, solid_gradient)
 from .model import ElementRec, FrameSnapshot, HideInfo, PageSnapshot
 from .urls import strip_fragment
 
 log = logging.getLogger("nuriguard.site.static")
 
 # svg 는 들어가서 <text> 를 분석하고, 그려지지 않는 SVG 요소(제목·설명·정의·기호·그라데이션 등)만 건너뜀
-SKIP = {"script", "style", "noscript", "template", "head", "math", "canvas", "object", "embed",
-        "iframe", "frame", "frameset", "audio", "video", "source", "track", "param",
+# (canvas·video·audio 안의 대체 내용은 분석해서 '그려지지 않음'으로 판정)
+SKIP = {"script", "style", "noscript", "template", "head", "math", "object", "embed",
+        "iframe", "frame", "frameset", "source", "track", "param",
         "title", "desc", "metadata", "defs", "symbol", "clippath", "mask", "pattern", "marker",
         "lineargradient", "radialgradient", "filter"}
 SVG_TEXT = {"text", "tspan", "textpath"}
+FALLBACK_HOSTS = {"canvas", "video", "audio"}
+_POPUP_RE = re.compile(r"""window\.open\(\s*['"]([^'"\s]{1,500})['"]""")
+TINY_PX = 3.0   # 이보다 작은 글자는 읽을 수 없음
 SVG_SHAPES = {"rect", "circle", "ellipse", "path", "polygon", "polyline", "image", "use", "foreignobject"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "mark",
           "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
@@ -92,6 +96,43 @@ def _transform_collapsed(tr: str) -> bool:
     return False
 
 
+def _translate_far(tr: str, font_px: float) -> bool:
+    """transform 의 translate 가 왼쪽·위로 500px 이상 (vw·em 등 단위 포함, 요소 크기 기준 % 는 제외)."""
+    for fn, args in re.findall(r"(translate(?:x|y|3d)?)\(([^)]*)\)", tr, re.I):
+        parts = [x.strip() for x in args.split(",")]
+        fn = fn.lower()
+        xs = parts[:1] if fn in ("translate", "translatex", "translate3d") else []
+        ys = parts[1:2] if fn in ("translate", "translate3d") else (parts[:1] if fn == "translatey" else [])
+        for v in xs + ys:
+            px = None if v.endswith("%") else length_px(v, font_px)
+            if px is not None and px <= -500:
+                return True
+    return False
+
+
+def _clip_path_empty(cp: str) -> bool:
+    """clip-path 가 그리는 영역을 0 으로 만드는지 (inset(50%), circle(0), ellipse(0 0), 점이 한 곳인 polygon)."""
+    cp = cp.lower()
+    if re.search(r"inset\(\s*(50|100)%|circle\(\s*0(?:px|%)?\s*(?:at|\))|ellipse\(\s*0(?:px|%)?\s+[\d.]+|ellipse\(\s*[\d.]+(?:px|%)?\s+0(?:px|%)?\s*(?:at|\))", cp):
+        return True
+    m = re.search(r"polygon\(([^)]*)\)", cp)
+    if m:
+        pts = []
+        for pair in m.group(1).split(","):
+            xy = pair.split()
+            if len(xy) != 2:
+                return False
+            vals = [length_px(v, 16.0, 16.0, 100.0) for v in xy]   # % 는 0~100 으로
+            if any(v is None for v in vals):
+                return False
+            pts.append(vals)
+        if len(pts) < 3:
+            return True
+        area = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
+        return abs(area) < 1e-6
+    return False
+
+
 class _Doc:
     """문서 1개의 요소 목록·계산 스타일·선택자."""
 
@@ -113,7 +154,7 @@ class _Doc:
         parent = el.getparent()
         pc = self.computed(parent) if parent is not None and isinstance(parent.tag, str) else {
             "color": (0, 0, 0, 1.0), "visibility": "visible", "font-size": 16.0, "text-indent": 0.0,
-            "fill": None, "shadow": "none"}
+            "fill": None, "shadow": "none", "letter-spacing": 0.0, "stroke": 0.0, "font-abs": False}
         s = self.styles.get(el, {})
         c = {}
         col = s.get("color")
@@ -123,12 +164,25 @@ class _Doc:
         vis = s.get("visibility", "inherit")
         c["visibility"] = pc["visibility"] if vis in ("inherit", "", "unset") else vis
         fs = s.get("font-size")
-        c["font-size"] = font_size_px(fs, pc["font-size"]) if fs and fs not in ("inherit", "unset") else pc["font-size"]
+        if fs and fs not in ("inherit", "unset"):
+            c["font-size"] = font_size_px(fs, pc["font-size"])
+            c["font-abs"] = font_size_absolute(fs, pc["font-abs"])
+            # 브라우저 최소 글자 크기: 상대 크기로 줄인 글자는 6px 까지만 작아짐 (0 은 그대로)
+            if 0 < c["font-size"] < MIN_LOGICAL_PX and not c["font-abs"]:
+                c["font-size"] = MIN_LOGICAL_PX
+        else:
+            c["font-size"], c["font-abs"] = pc["font-size"], pc["font-abs"]
         ti = s.get("text-indent")
         c["text-indent"] = (length_px(ti, c["font-size"]) or 0.0) if ti and ti not in ("inherit",) else pc["text-indent"]
         fill = s.get("-webkit-text-fill-color")
         c["fill"] = parse_color(fill) if fill else pc["fill"]
         c["shadow"] = s.get("text-shadow", pc["shadow"])
+        ls = s.get("letter-spacing")
+        c["letter-spacing"] = pc["letter-spacing"] if not ls or ls in ("inherit", "unset") else (
+            0.0 if ls == "normal" else (length_px(ls, c["font-size"]) or 0.0))
+        sw = s.get("-webkit-text-stroke-width")
+        c["stroke"] = pc["stroke"] if not sw or sw in ("inherit", "unset") else (
+            {"thin": 1.0, "medium": 3.0, "thick": 5.0}.get(sw) or length_px(sw, c["font-size"]) or 0.0)
         self._computed[el] = c
         return c
 
@@ -418,8 +472,23 @@ class StaticAnalyzer:
             if par is not None and isinstance(par.tag, str) and par.tag.lower() == "details" and par.get("open") is None \
                     and cur.tag.lower() != "summary":
                 return cur
+            # canvas·video·audio 안의 대체 내용 (이 요소를 지원하는 브라우저는 그리지 않음)
+            if par is not None and isinstance(par.tag, str) and par.tag.lower() in FALLBACK_HOSTS:
+                return cur
             cur = par
         return None
+
+    @staticmethod
+    def _clip_text_bg(doc: _Doc, el: Any) -> bool:
+        """조상(또는 자신)이 background-clip:text 로 배경(그라데이션·색)을 글자 모양으로 그리는지."""
+        for cur in [el, *el.iterancestors()]:
+            if not isinstance(cur.tag, str):
+                break
+            if "text" in (doc.style(cur, "background-clip"), doc.style(cur, "-webkit-background-clip")):
+                img = doc.style(cur, "background-image")
+                bc = parse_color(doc.style(cur, "background-color"))
+                return bool((img and img != "none") or (bc and bc[3] > 0.1))
+        return False
 
     def _visibility_hides(self, doc: _Doc, el: Any) -> list[tuple[str, str, Any]]:
         """visibility:hidden 을 설정(audit.visibility_hidden_as)에 따라 TRANSPARENT / OFFSCREEN / 둘 다로 분류."""
@@ -548,21 +617,25 @@ class StaticAnalyzer:
             s = doc.styles.get(cur, {})
             pos = s.get("position", "")
             reasons = []
+            fpx = doc.computed(cur)["font-size"]
             if pos in ("absolute", "fixed", "relative"):
-                for k in ("left", "top", "right"):
-                    v = length_px(s.get(k, ""), doc.computed(cur)["font-size"])
-                    if v is not None and (v <= -500 or (k != "right" and v >= 5000)):
+                for k in ("left", "top", "right", "bottom"):
+                    v = length_px(s.get(k, ""), fpx)
+                    if v is None:
+                        continue
+                    # bottom 은 화면에 고정된 요소를 화면 아래로 밀었을 때(fixed) 또는 아주 멀리 밀었을 때만
+                    if k == "bottom" and (pos == "relative" or not (v <= -3000 or (pos == "fixed" and v <= -500))):
+                        continue
+                    if v <= -500 or (k in ("left", "top") and v >= 5000):
                         reasons.append(f"{k}:{s[k]}")
-            ml = length_px(s.get("margin-left", ""), doc.computed(cur)["font-size"])
+            ml = length_px(s.get("margin-left", ""), fpx)
             if ml is not None and ml <= -500:
                 reasons.append(f"margin-left:{s['margin-left']}")
             tr = s.get("transform", "")
-            m = re.search(r"translate(?:x|3d)?\(\s*(-?[\d.]+)px", tr or "", re.I)
-            if m and float(m.group(1)) <= -500:
+            if tr and tr != "none" and _translate_far(tr, fpx):
                 reasons.append(f"transform:{tr}")
             tp = s.get("translate", "")
-            m = re.match(r"\s*(-?[\d.]+)px", tp or "")
-            if m and float(m.group(1)) <= -500:
+            if tp and tp != "none" and _translate_far(f"translate({tp.replace(' ', ',')})", fpx):
                 reasons.append(f"translate:{tp}")
             if reasons:
                 return cur, (f"position:{pos};" if pos else "") + ";".join(reasons)
@@ -579,7 +652,7 @@ class StaticAnalyzer:
                 if len(nums) == 4 and all(n is not None for n in nums) and (nums[2] - nums[0] <= 1 or nums[1] - nums[3] <= 1):
                     return cur, f"clip:{clip}"
             cp = s.get("clip-path", "")
-            if re.search(r"inset\(\s*(50|100)%|circle\(\s*0", cp or ""):
+            if cp and cp != "none" and _clip_path_empty(cp):
                 return cur, f"clip-path:{cp}"
             ov = s.get("overflow", "") or s.get("overflow-x", "") or s.get("overflow-y", "")
             if ov in ("hidden", "clip") and not self._escapes_clip(doc, el, cur):
@@ -615,7 +688,8 @@ class StaticAnalyzer:
                     break
                 cur = cur.getparent()
                 continue
-            col = parse_color(s.get("background-color", "")) if s.get("background-color") else None
+            bgv = s.get("background-color", "")
+            col = (doc.computed(cur)["color"] if bgv == "currentcolor" else parse_color(bgv)) if bgv else None
             if col and col[3] > 0:
                 layers.append(col)
                 origin = origin if origin is not None else cur
@@ -651,15 +725,20 @@ class StaticAnalyzer:
             hide: list[tuple[str, str, Any]] = []
             dn = self._display_none_origin(doc, el)
             if dn is not None:
-                hide.append(("OFFSCREEN", "display:none" if doc.style(dn, "display") == "none" else "details(closed)", dn))
+                why = "display:none" if doc.style(dn, "display") == "none" else (
+                    f"fallback content (<{dn.getparent().tag.lower()}>)" if dn.getparent() is not None
+                    and str(dn.getparent().tag).lower() in FALLBACK_HOSTS else "details(closed)")
+                hide.append(("OFFSCREEN", why, dn))
             cvo = self._content_visibility_origin(doc, el) if dn is None else None
             if cvo is not None:
                 hide.append(("OFFSCREEN", "content-visibility:hidden", cvo))
             svg_text = el.tag.lower() in SVG_TEXT and self._svg_owner(el) is not None
             if svg_text:
                 hide.extend(self._svg_hides(doc, el))
-            if comp["font-size"] <= 1:
+            if comp["font-size"] < TINY_PX:
                 hide.append(("OFFSCREEN", f"font-size:{comp['font-size']:g}px", self._run_top(doc, el, "font-size")))
+            elif comp["letter-spacing"] <= -0.5 * comp["font-size"]:
+                hide.append(("OFFSCREEN", f"letter-spacing:{comp['letter-spacing']:g}px", self._run_top(doc, el, "letter-spacing")))
             op = self._opacity_origin(doc, el)
             if op is not None:
                 hide.append(("TRANSPARENT", f"opacity:{doc.style(op, 'opacity') or doc.style(op, 'filter')}", op))
@@ -675,7 +754,9 @@ class StaticAnalyzer:
             # 실제로 그려지는 글자색: -webkit-text-fill-color 가 지정되면 그 색 (SVG 글자는 fill 로 따로 판정)
             col = None if svg_text else (fill if fill is not None else comp["color"])
             ckey = "fill" if fill is not None else "color"
-            shadow = comp["shadow"] not in ("none", "", None)
+            # 글자 그림자·테두리가 있거나 background-clip:text 로 배경을 글자 모양으로 그리면 글자색이 투명해도 보임
+            shadow = comp["shadow"] not in ("none", "", None) or comp["stroke"] > 0 or (
+                col is not None and col[3] <= 0.9 and self._clip_text_bg(doc, el))
             cr = None
             if col is not None and col[3] <= 0.1 and not shadow:
                 hide.append(("TRANSPARENT", ("-webkit-text-fill-color" if fill is not None else "color") + ":transparent",
@@ -699,7 +780,7 @@ class StaticAnalyzer:
                 clip = self._clip_origin(doc, el)
                 if clip is not None:
                     hide.append(("OFFSCREEN", clip[1], clip[0]))
-                elif comp["font-size"] > 1:
+                elif comp["font-size"] >= TINY_PX:
                     zo = self._zoom_origin(doc, el, comp["font-size"])
                     if zo is not None:
                         hide.append(("OFFSCREEN", zo[1], zo[0]))
@@ -789,6 +870,10 @@ class StaticAnalyzer:
                 if src or len(text.strip()) >= 20:
                     fs.scripts.append({"i": i, "src": urljoin(base, src) if src else "", "text": text[:6000], "len": len(text),
                                        "type": el.get("type") or ""})
+                # 페이지를 열 때 띄우는 팝업 창 (window.open('/popup/notice.html', …)) 주소도 방문
+                for m in _POPUP_RE.finditer(text[:200000]):
+                    fs.links.append({"i": i, "href": urljoin(base, m.group(1)), "raw": m.group(1)[:500], "text": "",
+                                     "onclick": "", "target": "_blank", "rel": "popup", "hidden": 1})
         for ns in doc.root.iter("noscript"):
             txt = clean(" ".join(t for t in ns.itertext()))
             if len(txt) >= 4 and re.search(r"[가-힣ㄱ-ㆎ]|[a-z]{4}", txt, re.I) and ns in doc.index:

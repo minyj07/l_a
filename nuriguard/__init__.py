@@ -11,6 +11,6 @@
 - ``nuriguard.sdk``         : 외부 탐지 알고리즘(플러그인) 작성자를 위한 공개 API
 """
 
-__version__ = "0.3.3"
+__version__ = "0.4.0"
 APP_NAME = "NuriGuard"
 APP_TITLE = "NuriGuard 공공 웹사이트 불법광고 탐지기"

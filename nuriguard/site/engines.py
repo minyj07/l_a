@@ -204,7 +204,7 @@ class BrowserEngine:
 
     async def _user_pass(self, url: str) -> bool:
         """창이 보이는 브라우저로 보안 확인 화면을 열고 사용자가 확인을 마칠 때까지 기다림."""
-        from .browser import BrowserSession, wait_challenge
+        from .browser import BrowserSession, bounded, wait_challenge
 
         timeout = float(self.config.get("audit.challenge_manual_sec", 300))
         if self.skip_event is not None:
@@ -213,7 +213,7 @@ class BrowserEngine:
             self._emit("challenge_opening", {"url": url})
             visible = BrowserSession(self.config, headless=False)
             try:
-                await visible.start()
+                await asyncio.wait_for(visible.start(), timeout=90.0)
             except Exception as exc:
                 try:
                     await visible.close()
@@ -230,7 +230,7 @@ class BrowserEngine:
             if tabs > 0:
                 self.worker_limit = tabs
         try:
-            page = await self.session.new_page(plain=True)
+            page = await asyncio.wait_for(self.session.new_page(plain=True), timeout=30.0)
         except Exception as exc:
             reason = "브라우저 창에 탭을 열 수 없음: " + (str(exc).splitlines() or [""])[0][:160]
             log.warning("보안 확인: %s", reason)
@@ -242,10 +242,7 @@ class BrowserEngine:
             await page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout)
         except Exception:
             pass
-        try:
-            await page.bring_to_front()
-        except Exception:
-            pass
+        await bounded(page.bring_to_front(), 10.0)
         self._emit("challenge", {"url": url, "timeout": timeout})
         log.info("보안 확인: 사용자가 창에서 확인을 마칠 때까지 기다림 (최대 %.0f초) %s", timeout, url)
         t0 = time.monotonic()
@@ -333,7 +330,8 @@ class BrowserEngine:
         """분석이 끝난 뒤 스크립트 링크를 눌러 숨은 이동 주소를 찾음 (결과에 영향 없도록 마지막에 실행)."""
         from .browser import discover_js_links
 
-        snap.discovered = await discover_js_links(handle["page"], self.config, self.clicked)
+        # (페이지를 열 때 뜬 팝업 창 주소는 스냅숏을 만들 때 이미 들어 있음)
+        snap.discovered = list(snap.discovered or []) + await discover_js_links(handle["page"], self.config, self.clicked)
 
     def detach(self, snap: PageSnapshot) -> None:
         from .browser import release_frames

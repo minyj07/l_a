@@ -41,6 +41,51 @@ def _setup_console() -> None:
             pass
 
 
+def _own_console() -> bool:
+    """Windows 에서 이 프로세스만 쓰는 콘솔 창인지 (탐색기에서 두 번 눌러 실행한 경우).
+
+    cmd·PowerShell 창에서 실행했으면 그 셸도 같은 콘솔을 쓰므로 False.
+    """
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 2)(), 2)) == 1  # type: ignore[attr-defined]
+    except Exception:
+        return False
+
+
+def _interactive(parser: argparse.ArgumentParser) -> int:
+    """명령 없이 두 번 눌러 실행한 경우: 창이 바로 닫히지 않게 도움말을 보여 주고 명령을 입력받아 실행."""
+    import shlex
+
+    parser.print_help()
+    print("\n이 프로그램은 명령줄 도구입니다. 아래에 명령을 입력하면 실행합니다 (예: audit https://www.example.go.kr/).\n"
+          "그냥 Enter 를 누르거나 exit 를 입력하면 창을 닫습니다.")
+    while True:
+        try:
+            line = input("\nnuriguard-cli> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return 0
+        if not line or line.lower() in ("exit", "quit", "q"):
+            return 0
+        try:
+            argv = shlex.split(line.replace("\\", "\\\\"))   # 따옴표는 셸처럼, Windows 경로의 \ 는 그대로
+        except ValueError as exc:
+            print(f"입력 오류: {exc}")
+            continue
+        if argv and argv[0].lower() in ("nuriguard-cli", "nuriguard-cli.exe"):
+            argv = argv[1:]
+        if not argv:
+            continue
+        try:
+            code = main(argv)
+        except SystemExit as exc:   # argparse 의 사용법 오류·--help 는 창을 닫지 않음
+            code = int(exc.code or 0) if isinstance(exc.code, int) or exc.code is None else 2
+        print(f"\n(종료 코드 {code})")
+
+
 def _load_config(args: argparse.Namespace) -> Any:
     from .config import Config
 
@@ -677,6 +722,8 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     if not getattr(args, "cmd", None):
+        if argv is None and _own_console():
+            return _interactive(parser)
         parser.print_help()
         return 0
     try:

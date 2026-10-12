@@ -68,6 +68,13 @@ def conjoining(text: str, words: list[str]) -> str:
     return text
 
 
+def conjoining_spaced(text: str, words: list[str]) -> str:
+    """조합형(첫가끝) 자모로 분해해 한 칸씩 띄어 씀 - 음절로 합쳐지지 않고 낱자로 보임. 예: 카지노 → ᄏ ᅡ ᄌ ᅵ ᄂ ᅩ"""
+    for w in words:
+        text = text.replace(w, " ".join(unicodedata.normalize("NFD", w)))
+    return text
+
+
 _HALFWIDTH: dict[str, str] = {}
 for _cp in range(0xFFA1, 0xFFDD):
     _name = unicodedata.name(chr(_cp), "")
@@ -175,6 +182,7 @@ JAMO_VARIANTS: dict[str, str] = {
     "spaced_slot": spaced_jamo(SLOT, ["슬롯"]),
     "halfwidth": halfwidth_jamo(CASINO, ["카지노"]),
     "conjoining": conjoining(TOTO, ["먹튀검증", "안전놀이터"]),
+    "conjoining_spaced": conjoining_spaced(CASINO, ["카지노"]),
     "compat_join": decompose(JOIN, ["가입하면"]),
 }
 
@@ -197,6 +205,9 @@ HOMOGLYPH_VARIANTS: dict[str, str] = {
 MIXED = {
     "fw_jamo": fullwidth(decompose(MEGABET, ["첫충"]), ["mega-BET"]),
 }
+
+# 한글 채움 문자(U+3164, 빈칸처럼 보임)로 글자 사이를 띄움 - 보이는 글이면 추가 유형(ZERO_WIDTH), 4종 아님
+FILLER = "\u3164".join("카지노") + CASINO[len("카지노"):]
 
 # 초성 줄임말 (ㅋㅈㄴ = 카지노): 자모 분해(JAMO)가 아니므로 숨긴 경우의 숨김 기법만 정답
 CHOSEONG_VARIANTS = {

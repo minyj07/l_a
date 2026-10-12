@@ -12,10 +12,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Callable
 
 from .. import app_paths
@@ -123,7 +125,14 @@ _OPEN_PATCH_JS = r"""
     window.__ngNavHooked = true;
     navigation.addEventListener('navigate', (e) => {
       if (!window.__ngBlockNav) return;
-      try { if (!e.formData && !e.hashChange) window.__ngOpened.push(String(e.destination.url || '')); } catch (x) {}
+      try {
+        if (e.formData) {
+          // POST 로 보내는 폼 이동(전자정부 게시판 fn_egov_inqire_notice 등): 폼 값을 붙인 GET 주소로 기록
+          const u = new URL(e.destination.url);
+          for (const [k, v] of e.formData.entries()) if (typeof v === 'string') u.searchParams.append(k, v);
+          window.__ngOpened.push('ngpost:' + u.href);
+        } else if (!e.hashChange) window.__ngOpened.push(String(e.destination.url || ''));
+      } catch (x) {}
       if (e.cancelable) e.preventDefault();
     });
   }
@@ -337,13 +346,22 @@ LAZY_HOOK_JS = r"""(() => {
     const IO = window.IntersectionObserver;
     if (IO) {
       window.IntersectionObserver = new Proxy(IO, {
-        construct(t, args, nt) { window.__ngIO = (window.__ngIO || 0) + 1; return Reflect.construct(t, args, nt); },
+        construct(t, args, nt) {
+          window.__ngIO = (window.__ngIO || 0) + 1;
+          // 페이지 안 스크롤 상자를 기준(root)으로 지켜보는 지연 불러오기
+          const r = args[1] && args[1].root;
+          if (r && r.nodeType === 1) (window.__ngScrollEls = window.__ngScrollEls || new Set()).add(r);
+          return Reflect.construct(t, args, nt);
+        },
       });
     }
     const proto = EventTarget.prototype;
     proto.addEventListener = new Proxy(proto.addEventListener, {
       apply(t, self, args) {
-        if (args[0] === 'scroll' && (self === window || self === document || self === document.documentElement || self === document.body)) window.__ngScroll = 1;
+        if (args[0] === 'scroll') {
+          if (self === window || self === document || self === document.documentElement || self === document.body) window.__ngScroll = 1;
+          else if (self && self.nodeType === 1) (window.__ngScrollEls = window.__ngScrollEls || new Set()).add(self);
+        }
         return Reflect.apply(t, self, args);
       },
     });
@@ -380,6 +398,53 @@ SCROLL_LOAD_JS = r"""async (o) => {
   // end: 끝까지 내려 봤는지 (내리는 동안 늘어난 부분이 남았으면 false → 다음 번에 이어서)
   return { scrolled: true, steps: steps, h0: h0, h: h, y: y1, end: y1 + vh >= h - 2 };
 }"""
+# 페이지 안 스크롤 상자(overflow:auto 댓글 상자 등)가 스크롤에 반응해 더 불러오면 상자를 한 화면씩 끝까지 내려 봄
+INNER_SCROLL_JS = r"""async (o) => {
+  const set = window.__ngScrollEls;
+  const els = [];
+  for (const e of [...(set ? Array.from(set) : []), ...document.querySelectorAll('[onscroll]')]) {
+    if (!e.isConnected || els.includes(e) || e === document.body || e === document.documentElement) continue;
+    const c = getComputedStyle(e);
+    if (!/(auto|scroll|overlay)/.test(c.overflowY) || e.scrollHeight < e.clientHeight * 1.2 || e.clientHeight < 20) continue;
+    els.push(e);
+    if (els.length >= 4) break;
+  }
+  if (!els.length) return { scrolled: 0 };
+  const frames = () => Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 200))]);
+  let grew = false, end = true;
+  const t0 = performance.now();
+  for (const e of els) {
+    const h0 = e.scrollHeight;
+    let steps = 0;
+    while (steps < o.max && e.scrollTop + e.clientHeight < e.scrollHeight - 2 && performance.now() - t0 < o.budget) {
+      e.scrollTop = Math.min(e.scrollHeight, e.scrollTop + e.clientHeight);
+      e.dispatchEvent(new Event('scroll'));
+      steps++;
+      await new Promise((r) => setTimeout(r, o.pause));
+    }
+    await frames();
+    await new Promise((r) => setTimeout(r, o.react));
+    if (e.scrollHeight > h0) grew = true;
+    if (e.scrollTop + e.clientHeight < e.scrollHeight - 2) end = false;
+  }
+  window.__ngInnerScrolled = els;
+  return { scrolled: els.length, grew: grew, end: end };
+}"""
+INNER_SCROLL_RESET_JS = "() => { for (const e of window.__ngInnerScrolled || []) { try { e.scrollTop = 0; } catch (x) {} } return true; }"
+# 페이지가 연 새 창(window.open)의 주소 (새 창은 바로 닫고 주소만 따로 방문)
+POPUP_HOOK_JS = r"""(() => {
+  try {
+    if (window.__ngPopHook) return;
+    window.__ngPopHook = 1;
+    window.__ngPopups = [];
+    const o = window.open;
+    window.open = function (u) {
+      try { if (u) window.__ngPopups.push(new URL(String(u), document.baseURI).href); } catch (e) { /* ignore */ }
+      return o.apply(this, arguments);
+    };
+  } catch (e) { /* ignore */ }
+})();"""
+POPUPS_JS = "() => (window.__ngPopups || []).slice(0, 50)"
 PAGE_HEIGHT_JS = "() => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)"
 
 # 글자가 다른 요소(불투명한 상자·이미지) 뒤에 가려졌는지: 글자 가운데 몇 곳에서 맨 위에 그려진 요소를 확인.
@@ -721,7 +786,7 @@ class BrowserSession:
                 await page.set_viewport_size(self.viewport)
             except Exception:
                 pass
-        for js in (self._init_js, LAZY_HOOK_JS if self.config.get("audit.scroll_load", True) else ""):
+        for js in (self._init_js, LAZY_HOOK_JS if self.config.get("audit.scroll_load", True) else "", POPUP_HOOK_JS):
             if not js:
                 continue
             try:
@@ -911,11 +976,17 @@ async def page_challenge(page: Any, resp: Any) -> str:
     return challenge.detect(resp.status, headers, title, body)
 
 
-async def challenge_state(page: Any) -> dict[str, Any] | None:
+async def bounded(coro: Any, seconds: float, default: Any = None) -> Any:
+    """브라우저 호출을 seconds 안에 끝내지 못하면 default (창이 보이는 브라우저의 탭이 잠들거나 응답이 없을 때 영원히 기다리지 않음)."""
     try:
-        return await page.evaluate(challenge.STATE_JS)
-    except Exception:  # 이동 중
-        return None
+        return await asyncio.wait_for(coro, timeout=seconds)
+    except (asyncio.TimeoutError, Exception):
+        return default
+
+
+async def challenge_state(page: Any) -> dict[str, Any] | None:
+    # 확인 화면 상태 읽기: 페이지가 이동 중이거나(예외) 응답이 없으면(시간 초과) None → '아직 확인 화면' 으로 보고 계속 기다림
+    return await bounded(page.evaluate(challenge.STATE_JS), 10.0)
 
 
 async def wait_challenge(page: Any, seconds: float, stop: Callable[[], bool] | None = None, poll: float = 0.5) -> bool:
@@ -937,7 +1008,7 @@ async def scroll_load(page: Any, config: Any, idle_ms: int, settle_ms: int) -> N
     tracker = getattr(page, "_ng_net", None)
     rounds = max(1, int(config.get("audit.scroll_rounds", 3)))
     opts = {"max": int(config.get("audit.scroll_max_steps", 12)), "pause": 40, "maxGrow": 5, "react": 100, "from": 0}
-    scrolled = False
+    scrolled = scrolled_inner = False
     try:
         for _ in range(rounds):
             t0 = time.monotonic()
@@ -953,12 +1024,28 @@ async def scroll_load(page: Any, config: Any, idle_ms: int, settle_ms: int) -> N
             if float(await page.evaluate(PAGE_HEIGHT_JS) or 0) <= h and info.get("end", True):
                 break  # 끝까지 내려 봤고 기다리는 동안 더 길어지지 않음 → 더 불러올 내용 없음
             opts["from"] = int(info.get("y") or 0)
+        # 페이지 안 스크롤 상자 (댓글 상자 등): 늘어나면 이어서 최대 scroll_rounds 번
+        inner = {"max": opts["max"], "pause": 40, "react": 100, "budget": 1500}
+        for _ in range(rounds):
+            t0 = time.monotonic()
+            info = await page.evaluate(INNER_SCROLL_JS, inner)
+            if not info or not info.get("scrolled"):
+                break
+            scrolled_inner = True
+            if not (info.get("grew") or (tracker is not None and (tracker.busy() or tracker.last > t0))):
+                break
+            await settle(page, idle_ms, settle_ms)
     except Exception as exc:
         log.debug("스크롤 불러오기 실패: %s", exc)
     finally:
         if scrolled:
             try:
                 await page.evaluate("() => window.scrollTo(0, 0)")
+            except Exception:
+                pass
+        if scrolled_inner:
+            try:
+                await page.evaluate(INNER_SCROLL_RESET_JS)
             except Exception:
                 pass
 
@@ -1009,6 +1096,10 @@ async def snapshot_page(page: Any, url: str, config: Any, depth: int = 0, referr
     await settle(page, idle_ms, settle_ms)
     if config.get("audit.scroll_load", True):
         await scroll_load(page, config, idle_ms, settle_ms)
+    try:
+        snap.discovered = [str(u) for u in await page.evaluate(POPUPS_JS) or []]
+    except Exception:
+        pass
     snap.url = strip_fragment(page.url or url)
     try:
         snap.title = await page.title()
@@ -1197,6 +1288,11 @@ def _guard(found: list[str], state: dict[str, bool]) -> Any:
             if request.is_navigation_request():
                 if request.method == "GET":
                     found.append(request.url)
+                elif request.method == "POST":
+                    ctype = (request.headers or {}).get("content-type", "")
+                    data = request.post_data or ""
+                    if "x-www-form-urlencoded" in ctype and len(data) < 2000:
+                        found.append("ngpost:" + request.url + ("&" if "?" in request.url else "?") + data)
                 # 204 응답이면 브라우저가 지금 페이지에 그대로 머묾 (abort 는 오류 화면으로 바뀜)
                 await route.fulfill(status=204, body="")
             elif request.method != "GET" and not (state.get("post_xhr") and request.resource_type in ("xhr", "fetch")):
@@ -1222,8 +1318,22 @@ def _harvested_urls(data: dict[str, Any] | None, base: str) -> list[str]:
     return out
 
 
+# POST 이동을 GET 으로 바꿔 방문할 때 건너뛰는 주소 (상태를 바꾸는 요청일 수 있음)
+_STATEFUL_PATH_RE = re.compile(r"(insert|update|delete|remove|regist|save|modify|write|recommend|vote|logout|login|"
+                               r"join|apply|order|pay|upload)", re.I)
+
+
 def _clean_urls(urls: list[str]) -> list[str]:
-    return [u for u in urls if u and not u.lower().startswith(("javascript:", "about:", "data:", "blob:"))]
+    out = []
+    for u in urls:
+        if u and u.startswith("ngpost:"):
+            # POST 로만 이동하는 게시글: 폼 값을 붙인 GET 주소로 방문 (대부분의 전자정부 게시판은 GET 도 받음)
+            u = u[len("ngpost:"):]
+            if _STATEFUL_PATH_RE.search(urlsplit(u).path):
+                continue
+        if u and not u.lower().startswith(("javascript:", "about:", "data:", "blob:")):
+            out.append(u)
+    return out
 
 
 async def discover_js_links(page: Any, config: Any, clicked: set[str]) -> list[str]:

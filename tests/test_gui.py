@@ -96,7 +96,7 @@ def test_audit_tab_test_site(app, tmp_path, monkeypatch):
     cfg.set_runtime("audit.output_dir", str(tmp_path))
     cfg.set_runtime("audit.run_deferred", False)
     t = w.audit_tab
-    t.mode.setCurrentIndex(1)  # 빠름
+    t.mode.setCurrentIndex(t.mode.findData("fast"))
     t._test_site()
     _wait(app, lambda: not t.running and shown, timeout=240)
     assert len(t.model.rows) >= 26
@@ -135,7 +135,7 @@ def test_audit_tab_challenge_banner(app, tmp_path, monkeypatch, cf_site, display
                  "audit.concurrency": 4}.items():
         cfg.set_runtime(k, v)
     t = w.audit_tab
-    t.mode.setCurrentIndex(1)  # 빠름
+    t.mode.setCurrentIndex(t.mode.findData("fast"))
     banner = t.challenge_banner
 
     def waiting() -> bool:

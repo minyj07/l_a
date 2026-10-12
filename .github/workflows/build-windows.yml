@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       release_tag:
-        description: "릴리스 태그 (예: v0.3.3, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
+        description: "릴리스 태그 (예: v0.4.0, nuriguard/__init__.py 의 버전과 같아야 함). 입력하면 sLLM 포함 설치본을 만들어 이 태그로 릴리스를 만들고 첨부"
         type: string
         default: ""
   push:
@@ -101,8 +101,10 @@ jobs:
 
       - name: 단위 테스트 (Windows)
         shell: pwsh
+        timeout-minutes: 25   # 평소 5분 안팎. 브라우저 테스트가 멈추면 작업 제한(120분)까지 기다리지 않고 실패로 기록
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUNBUFFERED: "1"   # 진행 표시(점)를 바로 기록해 어느 테스트에서 멈췄는지 보이게
         run: |
           # 동봉용 sLLM 모델(1GB)이 받아져 있어도 테스트는 PR 빌드와 같은 조건(OCR 모델만)으로 실행
           New-Item -ItemType Directory -Force test_models | Out-Null
@@ -207,17 +209,21 @@ jobs:
           Compress-Archive -Path dist\NuriGuard -DestinationPath "installer_output\NuriGuard-portable-$ver$suffix.zip" -Force
           Get-ChildItem installer_output | Format-Table Name, Length
 
-      # 릴리스 빌드(sLLM 포함, 약 2.7GB)는 Actions 아티팩트 대신 릴리스에만 첨부 (비공개 저장소의 Actions 저장 용량 초과 방지)
+      # 설치본 아티팩트(약 590MB)는 수동 실행(Run workflow)으로 만든 빌드에만 올림 (2일 보관).
+      # PR·push 빌드는 설치본 동작 확인까지만 하고 올리지 않음 - 비공개 저장소의 Actions 저장 용량(500MB)을 한 번에 넘겨 Actions 가 멈춤.
+      # 릴리스 빌드(sLLM 포함, 약 2.7GB)는 아티팩트 대신 릴리스에만 첨부
       - uses: actions/upload-artifact@v4
-        if: env.RELEASE_TAG == ''
+        if: github.event_name == 'workflow_dispatch' && env.RELEASE_TAG == ''
         with:
           name: NuriGuard-windows
           path: installer_output/*
-          retention-days: 7
+          retention-days: 2
           compression-level: 0
 
+      # 참고용 결과물(설치본 동작 확인 결과). 저장 용량 초과로 못 올려도 통과한 빌드를 실패로 만들지 않음
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: smoke-results
           path: |
