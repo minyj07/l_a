@@ -209,13 +209,15 @@ jobs:
           Compress-Archive -Path dist\NuriGuard -DestinationPath "installer_output\NuriGuard-portable-$ver$suffix.zip" -Force
           Get-ChildItem installer_output | Format-Table Name, Length
 
-      # 릴리스 빌드(sLLM 포함, 약 2.7GB)는 Actions 아티팩트 대신 릴리스에만 첨부 (비공개 저장소의 Actions 저장 용량 초과 방지)
+      # 설치본 아티팩트(약 590MB)는 수동 실행(Run workflow)으로 만든 빌드에만 올림 (2일 보관).
+      # PR·push 빌드는 설치본 동작 확인까지만 하고 올리지 않음 - 비공개 저장소의 Actions 저장 용량(500MB)을 한 번에 넘겨 Actions 가 멈춤.
+      # 릴리스 빌드(sLLM 포함, 약 2.7GB)는 아티팩트 대신 릴리스에만 첨부
       - uses: actions/upload-artifact@v4
-        if: env.RELEASE_TAG == ''
+        if: github.event_name == 'workflow_dispatch' && env.RELEASE_TAG == ''
         with:
           name: NuriGuard-windows
           path: installer_output/*
-          retention-days: 7
+          retention-days: 2
           compression-level: 0
 
       - uses: actions/upload-artifact@v4
