@@ -220,8 +220,10 @@ jobs:
           retention-days: 2
           compression-level: 0
 
+      # 참고용 결과물(설치본 동작 확인 결과). 저장 용량 초과로 못 올려도 통과한 빌드를 실패로 만들지 않음
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: smoke-results
           path: |
