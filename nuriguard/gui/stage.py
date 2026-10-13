@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     Property,
     QAbstractAnimation,
     QEasingCurve,
+    QElapsedTimer,
     QParallelAnimationGroup,
     QPauseAnimation,
     QPoint,
@@ -28,7 +29,7 @@ from PySide6.QtCore import (
     QTimer,
     QVariantAnimation,
 )
-from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QConicalGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
 
 from .theme import C
@@ -52,12 +53,21 @@ def ease_plain() -> QEasingCurve:
 
 # ---------------------------------------------------------------------- 배경
 class Backdrop(QWidget):
-    """동심원·빛줄기·밝은 기운이 있는 바탕. shift 0 = 첫 화면, 1 = 결과 화면(위로 38% 이동, 55% 밝기)."""
+    """동심원·빛줄기·밝은 기운이 있는 바탕. shift 0 = 첫 화면, 1 = 결과 화면(위로 38% 이동, 55% 밝기).
+
+    빛줄기는 부채꼴 한 장(각도 방향 그라데이션 + 바깥쪽은 바탕색 안개)을 미리 그려 두고 매 프레임 꼭짓점을 중심에 맞춰
+    회전시켜 그립니다 (프레임당 1ms 안팎 → 60fps). 각도는 시계 시간으로 계산해 프레임이 늦어도 속도가 일정하고,
+    다시 그리는 영역은 부채꼴의 둘레 상자로 제한해 위에 놓인 표·카드가 통째로 다시 그려지지 않게 합니다.
+    """
 
     RING_GAP = 80
-    SWEEP = 1100           # 빛줄기 원의 지름
+    RADIUS = 550            # 빛줄기 반지름 (시안의 1100px 원)
+    SPAN = 50.0             # 빛줄기 각도 폭
+    PEAK_ALPHA = 50         # 가장 밝은 곳의 투명도 (255 기준)
     SWEEP_PERIOD_MS = 9000  # 한 바퀴
-    FRAME_MS = 66
+    FRAME_MS = 16           # 첫 화면 ≈60fps
+    FRAME_MS_RESULTS = 33   # 결과 화면(흐리게 보임) ≈30fps
+    FRAME_MS_BUSY = 50      # 점검 중 ≈20fps (CPU 를 점검에 양보)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -65,10 +75,16 @@ class Backdrop(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._shift = 0.0
         self._angle = 0.0
+        self._busy = False
         self._rings: QPixmap | None = None
         self._glow: QPixmap | None = None
-        self._sweep: QPixmap | None = None
+        self._sector: QPixmap | None = None
+        self._sector_apex = QPointF(0, 0)
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._last_dirty = QRect()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(self.FRAME_MS)
         self._timer.timeout.connect(self._tick)
 
@@ -96,13 +112,42 @@ class Backdrop(QWidget):
 
     def set_busy(self, busy: bool) -> None:
         """점검 중에는 그리기 횟수를 줄여 CPU 를 아낌 (점검 시간 점수에 영향이 없도록)."""
-        self._timer.setInterval(self.FRAME_MS * 2 if busy else self.FRAME_MS)
+        self._busy = busy
+        self._apply_rate()
+
+    def _apply_rate(self) -> None:
+        ms = self.FRAME_MS_BUSY if self._busy else (self.FRAME_MS_RESULTS if self._shift > 0.5 else self.FRAME_MS)
+        if self._timer.interval() != ms:
+            self._timer.setInterval(ms)
 
     def _tick(self) -> None:
-        self._angle = (self._angle + 360.0 * self._timer.interval() / self.SWEEP_PERIOD_MS) % 360.0
-        if self.isVisible():  # 다른 화면을 보고 있을 때는 그리지 않음
-            self.update()
+        self._angle = (self._clock.elapsed() % self.SWEEP_PERIOD_MS) * 360.0 / self.SWEEP_PERIOD_MS
+        self._apply_rate()
+        if not self.isVisible():  # 다른 화면을 보고 있을 때는 그리지 않음
+            return
+        dirty = self._sector_rect()
+        region = dirty.united(self._last_dirty) if self._last_dirty.isValid() else dirty
+        self._last_dirty = dirty
+        self.update(region)
 
+    # ----- 기하
+    def _center(self) -> QPointF:
+        w, h = self.width(), self.height()
+        return QPointF(w / 2, h / 2 - 0.38 * h * self._shift)
+
+    def _sector_path(self, c: QPointF, angle: float) -> QPainterPath:
+        r = self.RADIUS
+        path = QPainterPath()
+        path.moveTo(c)
+        path.arcTo(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), -angle, self.SPAN)
+        path.closeSubpath()
+        return path
+
+    def _sector_rect(self) -> QRect:
+        rect = self._sector_path(self._center(), self._angle).boundingRect().toAlignedRect().adjusted(-2, -2, 2, 2)
+        return rect.intersected(self.rect())
+
+    # ----- 고정 층 (크기가 바뀔 때만 다시 그림)
     def _canvas(self, w: float, h: float) -> QPixmap:
         dpr = self.devicePixelRatioF()
         pm = QPixmap(max(1, int(w * dpr)), max(1, int(h * dpr)))
@@ -143,51 +188,59 @@ class Backdrop(QWidget):
         p.end()
         self._glow = pm
 
-    def _build_sweep(self) -> None:
-        # conic-gradient: 50도에 걸쳐 밝아지다가 끊기는 빛줄기, 가운데 30% 까지 또렷하고 70% 에서 사라짐
-        s = self.SWEEP
-        pm = self._canvas(s, s)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        c = QPointF(s / 2, s / 2)
-        g = QConicalGradient(c, 0)
-        g.setColorAt(0.0, QColor(*ACCENT, 0))
-        g.setColorAt(1.0 - 51.5 / 360, QColor(*ACCENT, 0))
-        g.setColorAt(1.0 - 50 / 360, QColor(*ACCENT, 50))
+    # ----- 그리기
+    def _build_sector(self) -> None:
+        """부채꼴 한 장: 꼭짓점이 왼쪽 아래(1, H+2), 끊기는 모서리는 오른쪽(0도), 50도에 걸쳐 위로 퍼지며 사라짐."""
+        r = self.RADIUS
+        hh = int(r * math.sin(math.radians(self.SPAN))) + 4
+        pm = self._canvas(r + 2, hh)
+        apex = QPointF(1, hh - 2)
+        path = QPainterPath()
+        path.moveTo(apex)
+        path.arcTo(QRectF(apex.x() - r, apex.y() - r, 2 * r, 2 * r), 0, self.SPAN)
+        path.closeSubpath()
+        q = QPainter(pm)
+        q.setRenderHint(QPainter.Antialiasing)
+        q.setPen(Qt.NoPen)
+        g = QConicalGradient(apex, 0)
+        g.setColorAt(0.0, QColor(*ACCENT, self.PEAK_ALPHA))
+        g.setColorAt(self.SPAN / 360.0, QColor(*ACCENT, 0))
         g.setColorAt(1.0, QColor(*ACCENT, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(g))
-        p.drawEllipse(c, s / 2, s / 2)
-        far = math.hypot(s / 2, s / 2)
-        m = QRadialGradient(c, far)
-        m.setColorAt(0.0, QColor(0, 0, 0, 255))
-        m.setColorAt(0.3, QColor(0, 0, 0, 255))
-        m.setColorAt(0.7, QColor(0, 0, 0, 0))
-        m.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        p.fillRect(0, 0, s, s, QBrush(m))
-        p.end()
-        self._sweep = pm
+        q.fillPath(path, QBrush(g))
+        bg = QColor(C.BG)  # 가운데 30% 까지 또렷하고 70% 에서 바탕색에 묻힘 (시안의 radial mask)
+        fog = QRadialGradient(apex, math.hypot(r, r))
+        for pos, a in ((0.0, 0), (0.3, 0), (0.7, 255), (1.0, 255)):
+            fog.setColorAt(pos, QColor(bg.red(), bg.green(), bg.blue(), a))
+        q.fillPath(path, QBrush(fog))
+        q.end()
+        self._sector = pm
+        self._sector_apex = apex
+
+    def _draw_sweep(self, p: QPainter, c: QPointF, dim: float) -> None:
+        if self._sector is None:
+            self._build_sector()
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(dim)
+        p.translate(c)
+        p.rotate(self._angle)
+        p.drawPixmap(QPointF(-self._sector_apex.x(), -self._sector_apex.y()), self._sector)
+        p.restore()
 
     def paintEvent(self, e: Any) -> None:  # noqa: N802
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(C.BG))
+        p.fillRect(e.rect(), QColor(C.BG))
         if self._rings is None:
             self._build_rings()
         if self._glow is None:
             self._build_glow()
-        if self._sweep is None:
-            self._build_sweep()
-        w, h = self.width(), self.height()
-        p.setOpacity(1.0 - 0.45 * self._shift)
-        p.translate(0, -0.38 * h * self._shift)
+        h = self.height()
+        dim = 1.0 - 0.45 * self._shift
+        dy = -0.38 * h * self._shift
+        self._draw_sweep(p, self._center(), dim)
+        p.setOpacity(dim)
+        p.translate(0, dy)
         p.drawPixmap(0, 0, self._rings)
-        p.save()
-        p.translate(w / 2, h / 2)
-        p.rotate(self._angle)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.drawPixmap(-self.SWEEP // 2, -self.SWEEP // 2, self._sweep)
-        p.restore()
         p.drawPixmap(0, 0, self._glow)
 
 
